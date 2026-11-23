@@ -102,6 +102,16 @@ the atom system has to beat.
 - **Spreading scores** to articles that cite each other or share a section
   of the law helps a little more: nDCG@10 0.32 → 0.35 (p = 0.004). Its
   settings were tuned on dev, so the test run decides.
+- **Ignoring the question beats all of them.** Ordering the articles by how
+  often judges cite them reaches nDCG@10 0.50, as high as spreading along
+  articles that judges cite together (0.51, p = 0.81). The averages are
+  dominated by a few articles:
+
+![Recall on the 10 most-cited articles versus the rest](outputs/figures/popularity_split.png)
+
+208 of the 287 correct answers are one of 10 articles. On the other
+articles, plain keyword search does best (0.32). That is where the atoms have
+to show they read the question.
 
 *MRR: 1 / position of the first correct article. Recall@10: share of the
 cited articles in the top 10. nDCG@10: how well all correct articles are
@@ -189,7 +199,7 @@ annotations are in English while the law and case law are Dutch.
     data/                       Annotations, processed law text and citations
     outputs/                    Result tables and figures
     notebooks/                  Exploration and experiments
-    tests/test_pipeline.py      43 tests
+    tests/test_pipeline.py      46 tests
 
 
 ## Setup

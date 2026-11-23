@@ -3,24 +3,28 @@
 A first-stage system scores every article for a question. Spreading then
 lets each article pass part of its score to the articles it is linked to,
 so an article that is linked to a strong match moves up even if the
-question does not resemble it much. Two kinds of link, neither using atoms:
+question does not resemble it much. Three kinds of link, none using atoms:
 
     citation   explicit cross-references in the statute text (the BWB
                ``intref`` elements in data/processed/statute_references.csv),
                treated as undirected: articles that refer to each other
     tree       articles in the same section (afdeling) of the legal tree,
                the structure G-DSR (Louis et al., 2023) builds on
+    cocite     articles that judges cite together, weighted by the number
+               of judgments that do so
 
 Spreading: s' = s + beta * A s, with A symmetrically normalised
 (D^-1/2 A D^-1/2), the usual choice in graph propagation. It keeps a
 weakly linked article from receiving the full score of its single
-neighbour, which the plain average of neighbours would do.
+neighbour, which the plain average of neighbours would do. A link can also
+be one matrix per question (questions x articles x articles), as co-citation
+links are: each question must leave out the judgments of its own case.
 
 Usage:
     from src.graph.propagation import citation_adjacency, tree_adjacency, spread
 
     A = citation_adjacency(ids)
-    scores = spread(first_stage_scores, A, beta=0.1)
+    scores = spread(first_stage_scores, (A, 0.1))
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from __future__ import annotations
 import csv
 import json
 import re
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
@@ -67,11 +72,25 @@ def tree_adjacency(ids: list[str], path: Path | str = DEFAULT_STATUTES) -> np.nd
     return A
 
 
+def cocitation_counts(ids: list[str], article_sets: list[set[str]]) -> np.ndarray:
+    """How many of the given judgments cite each pair of articles together."""
+    idx = {a: i for i, a in enumerate(ids)}
+    C = np.zeros((len(ids), len(ids)))
+    for arts in article_sets:
+        for a, b in combinations(sorted({idx[a] for a in arts if a in idx}), 2):
+            C[a, b] += 1
+            C[b, a] += 1
+    return C
+
+
 def normalise(A: np.ndarray) -> np.ndarray:
-    """Symmetric normalisation D^-1/2 A D^-1/2; unlinked articles stay all-zero."""
-    d = A.sum(axis=1)
+    """Symmetric normalisation D^-1/2 A D^-1/2; unlinked articles stay all-zero.
+
+    Also takes a stack of matrices (questions x articles x articles).
+    """
+    d = A.sum(axis=-1)
     inv = np.where(d > 0, 1.0 / np.sqrt(np.maximum(d, 1e-12)), 0.0)
-    return inv[:, None] * A * inv[None, :]
+    return inv[..., :, None] * A * inv[..., None, :]
 
 
 def minmax(scores: np.ndarray) -> np.ndarray:
@@ -85,10 +104,14 @@ def spread(scores: np.ndarray, *links: tuple[np.ndarray, float]) -> np.ndarray:
     """One spreading step: s' = s + sum over link types of beta * norm(A) s.
 
     ``scores`` is questions x articles (scaled to [0, 1] first); each link is
-    (adjacency matrix, beta).
+    (adjacency matrix, beta), the matrix either shared by all questions or
+    one per question.
     """
     base = minmax(scores)
     out = base.copy()
     for A, beta in links:
-        out += beta * base @ normalise(A).T
+        if A.ndim == 3:
+            out += beta * np.einsum("qij,qj->qi", normalise(A), base)
+        else:
+            out += beta * base @ normalise(A).T
     return out

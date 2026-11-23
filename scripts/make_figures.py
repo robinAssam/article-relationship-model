@@ -8,6 +8,7 @@ match the latest results:
     atom_example.png        article 6:162 BW split into labelled atoms
     results.png             retrieval scores per system, with 95% intervals
     blind_spots.png         how often each often-cited article is found
+    popularity_split.png    recall on the most-cited articles versus the rest
     citation_links.png      per section, how many articles have a citation link
 
 Inputs: data/processed/ (statutes, references, case-law citations),
@@ -61,6 +62,7 @@ PRE, POST = "#0072B2", "#D55E00"
 
 SYSTEMS = {  # run_baselines.py name -> label, in the order they build on each other
     "random": "Random order",
+    "popular": "Most-cited first (ignores the question)",
     "bm25": "BM25 (keywords)",
     "dense": "Dense (BGE-M3)",
     "hybrid": "BM25 + dense, z-score fusion",
@@ -68,6 +70,9 @@ SYSTEMS = {  # run_baselines.py name -> label, in the order they build on each o
     "graph_cite": "+ spreading along citations",
     "graph_tree": "+ spreading within sections",
     "graph_both": "+ spreading along both",
+    "graph_cocite": "+ spreading along co-citations",
+    "graph_cocite_tree": "+ co-citations and sections",
+    "hybrid_popular": "rank fusion + most-cited",
 }
 
 plt.rcParams.update({
@@ -227,27 +232,71 @@ def results(split: str = "dev") -> None:
     metrics = [("mrr", "MRR"), ("recall@10", "Recall@10"), ("ndcg@10", "nDCG@10")]
     n = pq["ecli"].nunique()
 
-    fig, axes = plt.subplots(1, 3, figsize=(10, 4), sharey=True)
+    fig, axes = plt.subplots(1, 3, figsize=(10, 0.36 * len(systems) + 1.2), sharey=True)
     y = np.arange(len(systems))[::-1]
-    best = systems[-1]
     for ax, (col, title) in zip(axes, metrics):
         for yi, s in zip(y, systems):
             v = pq.loc[pq["system"] == s, col].to_numpy()
             lo, hi = _bootstrap_ci(v)
-            colour = "#0072B2" if s == best else ("#9aa5ad" if s == "random" else INK)
+            colour = POST if s == "popular" else ("#9aa5ad" if s == "random" else INK)
             ax.plot([lo, hi], [yi, yi], color=colour, lw=2, alpha=0.45, solid_capstyle="round")
             ax.plot(v.mean(), yi, "o", color=colour, ms=6)
             ax.text(hi + 0.012, yi, f"{v.mean():.2f}", va="center", fontsize=8.5, color=colour)
         ax.set_title(title)
-        ax.set_xlim(0, 0.75)
+        ax.set_xlim(0, 0.95)
         ax.grid(axis="x", color=GRID)
         ax.set_axisbelow(True)
         ax.tick_params(axis="y", length=0)
     axes[0].set_yticks(y, [SYSTEMS[s] for s in systems])
     fig.suptitle(f"Finding the articles a judge cited ({n} {split} judgments, 87 articles). "
                  "Dot = mean, line = 95% interval", x=0.01, ha="left", fontsize=10, color=MUTED)
-    fig.tight_layout(rect=(0, 0, 1, 0.94))
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
     _save(fig, "results.png")
+
+
+def popularity_split(split: str = "dev", n_common: int = 10, k: int = 10) -> None:
+    """Recall@k on the answers that are among the most-cited articles, and on the rest.
+
+    "Most-cited" is counted over the judgments that are never test questions,
+    the same counts the popularity baseline uses.
+    """
+    corpus = {a["article_id"] for a in _articles()}
+    cited = pd.read_csv(PROCESSED / "caselaw_citations.csv")
+    cited = cited[(cited["set"] == "candidate") & (cited["n_wgbo_articles"] > 0)]
+    split_of = pd.read_csv(PROCESSED / "study_a" / "split.csv").set_index("ecli")["split"]
+    counts = pd.Series([a for e, x in zip(cited["ecli"], cited["book6_7_articles"].fillna(""))
+                        if split_of.get(e) != "test" for a in set(x.split()) & corpus])
+    common = set(counts.value_counts().index[:n_common])
+
+    ranks = pd.read_csv(TABLES / f"baselines_{split}_answer_ranks.csv")
+    shown = [s for s in ["popular", "bm25", "dense", "hybrid_rrf", "graph_both", "graph_cocite"]
+             if s in set(ranks["system"])]
+    first = ranks[ranks["system"] == shown[0]]
+    n_common_ans = int(first["article"].isin(common).sum())
+    n_other = len(first) - n_common_ans
+
+    fig, ax = plt.subplots(figsize=(8, 3.8))
+    y = np.arange(len(shown))[::-1]
+    for yi, s in zip(y, shown):
+        r = ranks[ranks["system"] == s]
+        hit = r["rank"] <= k
+        for dy, mask, colour in [(0.18, r["article"].isin(common), "#9aa5ad"),
+                                 (-0.18, ~r["article"].isin(common), "#0072B2")]:
+            v = hit[mask].mean()
+            ax.barh(yi + dy, v, height=0.34, color=colour)
+            ax.text(v + 0.01, yi + dy, f"{v:.2f}", va="center", fontsize=8.5, color=INK)
+    ax.set_yticks(y, [SYSTEMS[s] for s in shown])
+    ax.tick_params(axis="y", length=0)
+    ax.set_xlim(0, 1.1)
+    ax.set_xlabel(f"Share of answers found in the top {k}")
+    from matplotlib.patches import Patch
+    ax.legend(handles=[
+        Patch(color="#9aa5ad", label=f"answer is one of the {n_common} most-cited articles "
+                                     f"({n_common_ans} answers)"),
+        Patch(color="#0072B2", label=f"any other article ({n_other} answers)"),
+    ], loc="lower center", bbox_to_anchor=(0.4, -0.42), ncol=1, frameon=False, fontsize=9)
+    ax.set_title(f"{n_common_ans} of {len(first)} answers are one of {n_common} articles")
+    _save(fig, "popularity_split.png")
 
 
 def blind_spots(split: str = "dev", n_articles: int = 11, k: int = 10) -> None:
@@ -342,6 +391,7 @@ def main() -> None:
     atom_example()
     results()
     blind_spots()
+    popularity_split()
     citation_links()
 
 

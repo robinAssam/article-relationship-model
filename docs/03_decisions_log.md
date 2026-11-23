@@ -343,3 +343,54 @@ graph_tree - hybrid_rrf nDCG@10 +0.017 (p 0.01); graph_cite - hybrid_rrf
 nDCG@10 +0.018 (p 0.25). Conclusions unchanged; the RRF MRR gain over BM25
 moves from p 0.06 to p 0.04. Blind spots unchanged: 6:74 0/11 and 6:162 0/9
 for every system, 7:453 15/44 (BM25), 0/44 (dense), 3/44 (graph_both).
+
+
+## 23/11/2026 — Co-citation spreading and a popularity baseline
+
+New link type for score spreading: articles that judges cite together
+(`cocitation_counts` in `src/graph/propagation.py`; systems `graph_cocite`
+and `graph_cocite_tree` in `scripts/run_baselines.py`). Counted over the 438
+judgments citing the WGBO that are never test questions (126 dev + 312
+dropped), weighted by the number of judgments. For each question, every
+judgment of its own case (first instance and appeal, grouped by
+`dcterms:relation`) is left out, so the links are one matrix per question;
+checked that every dev question loses at least its own answer pairs. Of the
+320 dev answer pairs, 262 are co-cited in another non-test judgment (citation
+links in the law text: 17).
+
+Dev, 126 questions (strengths chosen on dev by nDCG@10: co-citation 1.0;
+co-citation + sections 1.0 + 1.0):
+
+    hybrid_rrf:        MRR 0.381  R@10 0.467  nDCG@10 0.323
+    graph_cocite:      MRR 0.502  R@10 0.731  nDCG@10 0.510
+    graph_cocite_tree: MRR 0.508  R@10 0.733  nDCG@10 0.512
+
+The gain over the hybrid is large (+0.187 nDCG@10 [+0.134, +0.240]), so the
+obvious confound was checked: popularity. A baseline that ignores the
+question and orders articles by how often non-test judgments cite them
+(`popular`, same leave-own-case-out counts) reaches
+
+    popular:           MRR 0.511  R@10 0.765  nDCG@10 0.501
+    hybrid_popular:    MRR 0.499  R@10 0.773  nDCG@10 0.501   (hybrid_rrf + 4 x popularity)
+
+graph_cocite - popular: nDCG@10 +0.008 [-0.057, +0.074] (p 0.81), MRR -0.009
+(p 0.85). Co-citation spreading adds nothing measurable beyond popularity.
+
+The reason is the answer distribution: 208 of the 287 dev answers are one of
+the 10 most-cited articles. Recall@10 on those versus the other 79 answers:
+popular 1.00 / 0.00, BM25 0.50 / 0.32, dense 0.43 / 0.30, hybrid_rrf
+0.50 / 0.28, graph_both 0.53 / 0.27, graph_cocite 0.87 / 0.22. Averaged per
+article instead of per answer (macro recall@10), the text and spreading
+systems are between 0.27 and 0.29, popular 0.23 and hybrid_popular 0.25. 6:74 and 6:162 stay at 0/11 and 0/9 with co-citation
+spreading; `popular` has 6:74 in its fixed top 10 (11/11) and 6:162 just
+outside it (0/9).
+
+Consequences:
+- `popular` is reported with every result: a system has to beat it, not
+  only random order.
+- Mean MRR, recall@k and nDCG@10 over all questions mostly measure the 10
+  most-cited articles. Results are also reported separately for the other
+  articles (`outputs/figures/popularity_split.png`), and a per-article
+  (macro) average is the better headline for the atom comparison.
+- Popularity and co-citation counts come from dev and dropped judgments
+  only; the test run uses the same counts, without any test judgment.

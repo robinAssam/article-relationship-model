@@ -1,16 +1,20 @@
 {
-  "run_at": "2026-11-02T14:29:33",
+  "run_at": "2026-11-23T13:34:47",
   "config": {
     "split": "dev",
     "systems": [
       "random",
+      "popular",
       "bm25",
       "dense",
       "hybrid",
       "hybrid_rrf",
+      "hybrid_popular",
       "graph_cite",
       "graph_tree",
-      "graph_both"
+      "graph_both",
+      "graph_cocite",
+      "graph_cocite_tree"
     ],
     "model": "BAAI/bge-m3",
     "max_length": 8192,
@@ -19,6 +23,12 @@
     "beta_tree": 1.0,
     "beta_both": [
       0.1,
+      1.0
+    ],
+    "beta_popular": 4.0,
+    "beta_cocite": 1.0,
+    "beta_cocite_tree": [
+      1.0,
       1.0
     ]
   },
@@ -32,6 +42,14 @@
       "recall@10": 0.1124,
       "recall@20": 0.2256,
       "ndcg@10": 0.0634
+    },
+    "popular": {
+      "mrr": 0.5108,
+      "recall@1": 0.1685,
+      "recall@5": 0.4762,
+      "recall@10": 0.7651,
+      "recall@20": 0.9102,
+      "ndcg@10": 0.5012
     },
     "bm25": {
       "mrr": 0.3268,
@@ -65,6 +83,14 @@
       "recall@20": 0.6608,
       "ndcg@10": 0.3229
     },
+    "hybrid_popular": {
+      "mrr": 0.4989,
+      "recall@1": 0.1622,
+      "recall@5": 0.5205,
+      "recall@10": 0.7735,
+      "recall@20": 0.9081,
+      "ndcg@10": 0.5007
+    },
     "graph_cite": {
       "mrr": 0.3749,
       "recall@1": 0.126,
@@ -88,6 +114,22 @@
       "recall@10": 0.5047,
       "recall@20": 0.6963,
       "ndcg@10": 0.3545
+    },
+    "graph_cocite": {
+      "mrr": 0.5017,
+      "recall@1": 0.1859,
+      "recall@5": 0.5108,
+      "recall@10": 0.7313,
+      "recall@20": 0.8641,
+      "ndcg@10": 0.5096
+    },
+    "graph_cocite_tree": {
+      "mrr": 0.5085,
+      "recall@1": 0.1899,
+      "recall@5": 0.4988,
+      "recall@10": 0.7326,
+      "recall@20": 0.8437,
+      "ndcg@10": 0.5118
     }
   }
 }

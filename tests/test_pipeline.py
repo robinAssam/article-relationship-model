@@ -518,6 +518,32 @@ class PropagationTest(unittest.TestCase):
         self.assertGreater(out[0, 1], out[0, 2])  # 7:455 passes 7:453 via its link
         self.assertEqual(out[0, 3], 0.0)  # unlinked article unchanged
 
+    def test_cocitation_counts_pairs_once_per_judgment(self):
+        from src.graph.propagation import cocitation_counts
+        C = cocitation_counts(self.ids, [{"7:454", "7:455", "99:1"}, {"7:454", "7:455"}, {"6:162"}])
+        self.assertEqual((C[0, 1], C[1, 0], C[0, 0], C.sum()), (2.0, 2.0, 0.0, 4.0))
+
+    def test_spreading_with_one_matrix_per_question(self):
+        import numpy as np
+        from src.graph.propagation import citation_adjacency, spread
+        A = citation_adjacency(self.ids, self.tmp / "refs.csv")
+        scores = np.array([[1.0, 0.2, 0.3, 0.0], [0.1, 0.9, 0.0, 0.4]])
+        shared = spread(scores, (A, 0.5))
+        stacked = spread(scores, (np.stack([A, A]), 0.5))
+        np.testing.assert_allclose(stacked, shared)
+        alone = spread(scores, (np.stack([A, np.zeros_like(A)]), 0.5))
+        np.testing.assert_allclose(alone[1], spread(scores, (np.zeros_like(A), 0.5))[1])
+
+
+class CaseGroupTest(unittest.TestCase):
+    """Judgments of one case (first instance, appeal) are grouped (scripts/run_baselines.py)."""
+
+    def test_linked_judgments_share_a_group(self):
+        sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
+        from run_baselines import _case_groups
+        g = _case_groups({"B": ["A"], "A": [], "C": ["X"], "D": ["C"]})
+        self.assertEqual((g["A"], g["B"], g["C"], g["D"]), ("A", "A", "C", "C"))
+
 
 if __name__ == "__main__":
     unittest.main()
