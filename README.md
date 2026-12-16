@@ -121,10 +121,11 @@ placed in the top 10.*
 
 ![How often each often-cited article reaches the top 10](outputs/figures/blind_spots.png)
 
-6:74 (non-performance) and 6:162 (tort) never reach the top 10, whatever the
-system. They are short, abstract rules that share neither words nor obvious
-meaning with the story of a case, and the law text links them to almost
-nothing:
+6:74 (non-performance) and 6:162 (tort) never reach the top 10 in any system
+that reads the question. Ordering the articles by citation count alone does
+put 6:74 in the top 10, simply because judges cite it often, but not 6:162.
+Both are short, abstract rules that share neither words nor obvious meaning
+with the story of a case, and the law text links them to almost nothing:
 
 ![Articles with and without a citation link, per section](outputs/figures/citation_links.png)
 
