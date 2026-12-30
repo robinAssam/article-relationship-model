@@ -1,6 +1,20 @@
+# The default theme, "ink" in src/theme.py (tests/test_theme.py checks they match).
+# The other themes, and the picker, are in that file.
 [theme]
-# Accent from the reference palette (slot 1), matching the charts
-primaryColor = "#2a78d6"
+base = "dark"
+primaryColor = "#dcb878"
+linkColor = "#dcb878"
+backgroundColor = "#0f0e0d"
+secondaryBackgroundColor = "#1a1816"
+textColor = "#fafaf9"
+borderColor = "#3b3731"
+dataframeBorderColor = "#3b3731"
+dataframeHeaderBackgroundColor = "#1a1816"
+headingFont = "serif"
+
+[theme.sidebar]
+backgroundColor = "#1a1816"
+secondaryBackgroundColor = "#2a2723"
 
 [browser]
 gatherUsageStats = false

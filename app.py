@@ -51,6 +51,7 @@ from src.data.query import (  # noqa: E402
     text_to_query_atoms,
 )
 from src.data.reasoning import chained_reasoning  # noqa: E402
+from src.theme import theme_picker, use_theme  # noqa: E402
 
 
 st.set_page_config(
@@ -60,58 +61,71 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-# Colours from the validated reference palette: slot 1 (blue) marks the
-# query's direct matches, slot 2 (orange) marks explicit references.
-ACCENT = "#2a78d6"
-REFERENCE = "#eb6834"
-NEUTRAL = "#a8a6a0"
+# mark: the query's direct matches. second: explicit references between articles.
+THEME = use_theme()
+MARK, SECOND = THEME.mark_name, THEME.second_name  # for the explanations
 
 st.markdown(
     f"""
     <style>
-    .block-container {{ max-width: 1150px; padding-top: 2.5rem; }}
+    /* Below the toolbar, which is 3.75rem high and takes the clicks above that */
+    .block-container {{ max-width: 1180px; padding-top: 3.9rem; }}
     footer {{ visibility: hidden; }}
+    [data-testid="stHeader"] {{ background: transparent; }}
 
-    .hero-title {{ text-align: center; font-size: 2.6rem; font-weight: 700;
-                   letter-spacing: -0.02em; margin: 4vh 0 0.2rem; }}
-    .hero-sub   {{ text-align: center; opacity: 0.65; margin-bottom: 1.6rem; }}
+    .brand {{ font-family: "Source Serif", Georgia, serif; font-size: 1.15rem; font-weight: 600; }}
+    .hero-title {{ font-family: "Source Serif", Georgia, serif; text-align: center;
+                   font-size: 3.1rem; font-weight: 500; line-height: 1.15;
+                   letter-spacing: -0.02em; margin: 3vh 0 0.5rem; }}
+    .hero-sub   {{ text-align: center; color: {THEME.muted}; font-size: 1.05rem;
+                   margin-bottom: 1.6rem; }}
 
     .st-key-q_input textarea {{ font-size: 1.08rem; line-height: 1.5; }}
-    .st-key-q_input [data-testid="stChatInput"] {{ border-radius: 1.4rem; }}
-    .try-label {{ text-align: center; opacity: 0.6; font-size: 0.8rem; margin: 1.1rem 0 0.3rem; }}
+    .st-key-q_input [data-testid="stChatInput"] {{ border-radius: 0.8rem; }}
+    .try-label {{ text-align: center; color: {THEME.muted}; font-size: 0.8rem; margin: 1.1rem 0 0.3rem; }}
     .st-key-examples button, .st-key-presets button {{
         border-radius: 999px; font-size: 0.85rem; padding: 0.15rem 0.9rem;
+        background: {THEME.panel};
     }}
-    .query-echo {{ font-size: 1.05rem; margin-top: 0.4rem; }}
+    .st-key-examples button:hover, .st-key-presets button:hover {{ background: {THEME.soft}; }}
+    .query-echo {{ font-family: "Source Serif", Georgia, serif; font-size: 1.3rem;
+                   line-height: 1.4; margin-top: 0.4rem; }}
 
-    .section {{ font-size: 1.15rem; font-weight: 600; }}
+    .section {{ font-family: "Source Serif", Georgia, serif; font-size: 1.35rem; font-weight: 600; }}
     .subsection {{ font-size: 0.98rem; font-weight: 600; }}
     .why-part {{ margin: 0.3rem 0 0.15rem; }}
     .why-line {{ font-size: 0.85rem; margin-left: 0.6rem; }}
-    div[class*="st-key-sec_"] {{ margin-top: 1.6rem; }}
-    .section-sub {{ opacity: 0.6; font-size: 0.85rem; margin-bottom: 0.8rem; }}
+    div[class*="st-key-sec_"] {{ margin-top: 1.4rem; }}
+    /* Streamlit pulls text up a little; undo that so buttons beside it line up */
+    div[class*="st-key-sec_"] [data-testid="stMarkdownContainer"],
+    .st-key-top_bar [data-testid="stMarkdownContainer"] {{ margin-bottom: 0; }}
+    .section-sub {{ color: {THEME.muted}; font-size: 0.85rem; margin-bottom: 0.4rem; }}
 
-    .result {{ padding: 0.35rem 0 1.15rem; }}
-    .crumb  {{ font-size: 0.8rem; opacity: 0.6; }}
-    .result-title {{ font-size: 1.2rem; font-weight: 600; color: {ACCENT}; }}
-    .result-meta  {{ font-size: 0.8rem; opacity: 0.6; margin-left: 0.4rem; }}
-    .snippet {{ font-size: 0.95rem; line-height: 1.45; margin-top: 0.15rem; }}
-    .scorebar {{ height: 4px; border-radius: 2px; background: rgba(128,128,128,0.18);
-                 margin-top: 0.45rem; width: 220px; }}
-    .scorebar > div {{ height: 4px; border-radius: 2px; background: {ACCENT}; }}
+    div[class*="st-key-card_"] {{ background: {THEME.panel}; border: 1px solid {THEME.line};
+                                  border-radius: 0.7rem; padding: 1rem 1.2rem; }}
+    div[class*="st-key-card_"] div[class*="st-key-sec_"] {{ margin-top: 0; }}
+    div[class*="st-key-card_"] [data-testid="stExpander"] details {{ background: {THEME.page}; }}
+    .crumb  {{ font-size: 0.8rem; color: {THEME.muted}; }}
+    .result-title {{ font-family: "Source Serif", Georgia, serif; font-size: 1.3rem;
+                     font-weight: 600; color: {THEME.accent}; }}
+    .result-meta  {{ font-size: 0.8rem; color: {THEME.muted}; margin-left: 0.4rem; }}
+    .snippet {{ font-size: 0.95rem; line-height: 1.5; margin-top: 0.15rem; }}
+    .scorebar {{ height: 4px; border-radius: 2px; background: {THEME.line};
+                 margin: 0.6rem 0 0.9rem; width: 220px; }}
+    .scorebar > div {{ height: 4px; border-radius: 2px; background: {THEME.mark}; }}
 
     .atom-row {{ margin: 0.25rem 0 0.7rem; }}
     .atom-text {{ font-size: 0.95rem; }}
     .chip {{ display: inline-block; padding: 1px 10px; margin: 3px 4px 0 0;
-             border-radius: 999px; border: 1px solid rgba(128,128,128,0.35);
+             border-radius: 999px; border: 1px solid {THEME.line}; background: {THEME.soft};
              font-size: 0.78rem; }}
-    .chip b {{ font-weight: 500; opacity: 0.6; margin-right: 4px; }}
+    .chip b {{ font-weight: 500; color: {THEME.muted}; margin-right: 4px; }}
 
-    .step {{ border-left: 2px solid rgba(128,128,128,0.25); padding: 0.1rem 0 0.6rem 0.9rem; }}
-    .step.anchor {{ border-left-color: {ACCENT}; }}
-    .step.reference {{ border-left-color: {REFERENCE}; }}
+    .step {{ border-left: 2px solid {THEME.line}; padding: 0.1rem 0 0.6rem 0.9rem; }}
+    .step.anchor {{ border-left-color: {THEME.mark}; }}
+    .step.reference {{ border-left-color: {THEME.second}; }}
     .step-head {{ font-size: 0.85rem; }}
-    .step-via  {{ font-size: 0.78rem; opacity: 0.6; }}
+    .step-via  {{ font-size: 0.78rem; color: {THEME.muted}; }}
     </style>
     """,
     unsafe_allow_html=True,
@@ -237,6 +251,7 @@ def _check_password() -> bool:
     if not expected or st.session_state.get("authenticated"):
         return True
 
+    render_top_bar(brand=False)
     st.markdown('<div class="hero-title">⚖ Statute Navigator</div>',
                 unsafe_allow_html=True)
     st.markdown('<div class="hero-sub">This demo is password protected.</div>',
@@ -394,7 +409,7 @@ INFO = {
     "chart": (
         "**Reading the chart**\n\n"
         "Each bar is one article's match score, the same number as in the result "
-        "list. The blue bar is the best match.\n\n"
+        f"list. The {MARK} bar is the best match.\n\n"
         "The axis always runs from 0 to 1, so you can compare charts from different "
         "searches. Hover over a bar to see the text that matched. Articles that "
         "matched nothing are left out."
@@ -410,10 +425,10 @@ INFO = {
     ),
     "graph_focused": (
         "**Reading the focused view**\n\n"
-        "**Blue** circles matched your question directly and sit in the centre; "
+        f"**{MARK.capitalize()}** circles matched your question directly and sit in the centre; "
         "**grey** circles were reached by following links from them. A bigger circle "
         "means a higher match score.\n\n"
-        "An **orange arrow** means one article explicitly refers to the other in its "
+        f"An arrow in **{SECOND}** means one article explicitly refers to the other in its "
         "text, for example *without prejudice to article 448*. The arrow points to "
         "the article being cited.\n\n"
         "A **dotted line** means the two articles share concepts: the same actors, "
@@ -423,9 +438,9 @@ INFO = {
         "**Reading the network view**\n\n"
         "This is the original graph. Articles are placed so that linked articles pull "
         "towards each other, so tightly connected groups end up close together.\n\n"
-        "**Blue** circles are the articles that matched your question directly "
+        f"**{MARK.capitalize()}** circles are the articles that matched your question directly "
         "(the starting points); **grey** ones were reached through the graph. A "
-        "**red line** is an explicit reference between two articles; a **dotted "
+        f"**{SECOND} line** is an explicit reference between two articles; a **dotted "
         "line** means they share concepts. Circle size only marks starting points "
         "versus the rest; it does not show the score."
     ),
@@ -462,14 +477,26 @@ def section(title: str, subtitle: str = "", info: str | None = None,
         st.markdown(f'<div class="section-sub">{_esc(subtitle)}</div>', unsafe_allow_html=True)
 
 
-def render_hero() -> None:
-    st.markdown('<div class="hero-title">⚖ Statute Navigator</div>',
-                unsafe_allow_html=True)
-    st.markdown(
-        '<div class="hero-sub">Describe a legal problem in English or Dutch and find the '
-        "Dutch statutory articles that apply. WGBO and Book 6 BW.</div>",
-        unsafe_allow_html=True,
-    )
+def render_top_bar(brand: bool = True) -> None:
+    """The theme picker, with the name beside it when the large title is not shown."""
+    with st.container(horizontal=True, vertical_alignment="center",
+                      horizontal_alignment="distribute", key="top_bar"):
+        st.markdown(f'<div class="brand">{"⚖ Statute Navigator" if brand else ""}</div>',
+                    unsafe_allow_html=True)
+        theme_picker(THEME)
+
+
+def render_hero(compact: bool = False) -> None:
+    """The search box and examples; ``compact`` leaves out the title, above results."""
+    render_top_bar(brand=compact)
+    if not compact:
+        st.markdown('<div class="hero-title">⚖ Statute Navigator</div>',
+                    unsafe_allow_html=True)
+        st.markdown(
+            '<div class="hero-sub">Describe a legal problem in English or Dutch and find the '
+            "Dutch statutory articles that apply. WGBO and Book 6 BW.</div>",
+            unsafe_allow_html=True,
+        )
     _, mid, _ = st.columns([1, 6, 1])
     with mid:
         # Grows with the text; Enter searches, Shift+Enter adds a line.
@@ -590,20 +617,19 @@ def render_results(ranking: pd.DataFrame, pipe: dict, multi_atom: bool, n: int,
                 best = [r.best_atom]
                 snippet = texts.get(r.best_atom, "")
                 meta = f"best match {r.best_atom}"
-            st.markdown(
-                f'<div class="result">'
-                f'<div class="crumb">{_crumb(pipe["taxonomy"].get(r.article_id, {}))}</div>'
-                f'<span class="result-title">Artikel {_esc(r.article_id)} BW</span>'
-                f'<span class="result-meta">match {score:.2f} · {_esc(meta)}</span>'
-                f'<div class="snippet">{_esc(_short(snippet, 230))}</div>'
-                f'<div class="scorebar"><div style="width:{100 * score / max_score:.0f}%"></div></div>'
-                f"</div>",
-                unsafe_allow_html=True,
-            )
-            best_atoms = r.best_atoms if multi_atom else {parts[0]["atom_id"]: r.best_atom}
-            with st.expander("Why this score?"):
-                render_why(parts, best_atoms, pipe, alpha, multi_atom)
-    with right:
+            with st.container(key=f"card_{r.article_id}"):
+                st.markdown(
+                    f'<div class="crumb">{_crumb(pipe["taxonomy"].get(r.article_id, {}))}</div>'
+                    f'<span class="result-title">Artikel {_esc(r.article_id)} BW</span>'
+                    f'<span class="result-meta">match {score:.2f} · {_esc(meta)}</span>'
+                    f'<div class="snippet">{_esc(_short(snippet, 230))}</div>'
+                    f'<div class="scorebar"><div style="width:{100 * score / max_score:.0f}%"></div></div>',
+                    unsafe_allow_html=True,
+                )
+                best_atoms = r.best_atoms if multi_atom else {parts[0]["atom_id"]: r.best_atom}
+                with st.expander("Why this score?"):
+                    render_why(parts, best_atoms, pipe, alpha, multi_atom)
+    with right, st.container(key="card_scores"):
         section("Score by article", "Top 10 articles with any match. The best match is highlighted.",
                 info=INFO["chart"])
         render_score_chart(ranking[ranking[score_col] > 0].head(10), score_col, texts, multi_atom)
@@ -621,7 +647,7 @@ def render_score_chart(top: pd.DataFrame, score_col: str, texts: pd.Series,
     for r in top.itertuples(index=False):
         atom = (sorted(r.best_atoms.values())[0] if r.best_atoms else "") if multi_atom else r.best_atom
         hover.append(_esc(texts.get(atom, ""))[:140])
-    colors = [NEUTRAL] * (len(top) - 1) + [ACCENT]
+    colors = [THEME.neutral] * (len(top) - 1) + [THEME.mark]
 
     fig = go.Figure(go.Bar(
         x=top[score_col], y=top["article_id"], orientation="h",
@@ -652,8 +678,8 @@ def render_graph(result: dict, ranking: pd.DataFrame, score_col: str, pipe: dict
             "Two views of the articles the search reached and the links between them.",
             info=INFO["graph"])
     section("Focused view",
-            "Blue: matched your question directly. Grey: reached by walking the graph. "
-            "Orange arrows: one article explicitly cites the other. Dotted: shared concepts.",
+            f"{MARK.capitalize()}: matched your question directly. Grey: reached by walking the graph. "
+            f"{SECOND.capitalize()} arrows: one article explicitly cites the other. Dotted: shared concepts.",
             info=INFO["graph_focused"], level="subsection")
 
     articles = result["articles_touched"]
@@ -711,7 +737,7 @@ def render_graph(result: dict, ranking: pd.DataFrame, score_col: str, pipe: dict
         node_x.append(x)
         node_y.append(y)
         sizes.append(22 + 26 * scores.get(a, 0.0) / max_score)
-        colors.append(ACCENT if a in anchors else NEUTRAL)
+        colors.append(THEME.mark if a in anchors else THEME.neutral)
         tax = pipe["taxonomy"].get(a, {})
         hovers.append(
             f"<b>Artikel {a}</b> · match {scores.get(a, 0.0):.2f}<br>"
@@ -721,15 +747,15 @@ def render_graph(result: dict, ranking: pd.DataFrame, score_col: str, pipe: dict
     traces.append(go.Scatter(
         x=node_x, y=node_y, mode="markers+text", text=articles,
         textposition="bottom center", textfont=dict(size=12),
-        marker=dict(size=sizes, color=colors, line=dict(color="white", width=2)),
+        marker=dict(size=sizes, color=colors, opacity=1, line=dict(color=THEME.page, width=2)),
         customdata=hovers, hovertemplate="%{customdata}<extra></extra>", showlegend=False,
     ))
 
     # Legend entries (dummy traces) so identity is never colour alone
     for name, kw in [
-        ("Matched directly", dict(mode="markers", marker=dict(size=12, color=ACCENT))),
-        ("Reached via the graph", dict(mode="markers", marker=dict(size=12, color=NEUTRAL))),
-        ("Explicit reference", dict(mode="lines", line=dict(color=REFERENCE, width=2.5))),
+        ("Matched directly", dict(mode="markers", marker=dict(size=12, color=THEME.mark))),
+        ("Reached via the graph", dict(mode="markers", marker=dict(size=12, color=THEME.neutral))),
+        ("Explicit reference", dict(mode="lines", line=dict(color=THEME.second, width=2.5))),
         ("Shared concepts", dict(mode="lines", line=dict(color="rgba(128,128,128,0.6)", dash="dot"))),
     ]:
         traces.append(go.Scatter(x=[None], y=[None], name=name, **kw))
@@ -743,7 +769,7 @@ def render_graph(result: dict, ranking: pd.DataFrame, score_col: str, pipe: dict
             x=pos[v][0], y=pos[v][1], ax=pos[u][0], ay=pos[u][1],
             xref="x", yref="y", axref="x", ayref="y",
             showarrow=True, arrowhead=3, arrowsize=1.2, arrowwidth=2.5,
-            arrowcolor=REFERENCE, standoff=16, startstandoff=14,
+            arrowcolor=THEME.second, standoff=16, startstandoff=14,
             hovertext=f"{u} cites {v}: " + "; ".join(sorted(set(refs))), text="",
         )
     fig.update_layout(
@@ -828,12 +854,12 @@ def render_subgraph_plot(result: dict, ref_edges: pd.DataFrame,
 
     ref_trace = go.Scatter(
         x=ref_x, y=ref_y, mode="lines",
-        line=dict(color="#c0392b", width=2.5),
+        line=dict(color=THEME.second, width=2.5),
         hoverinfo="skip", name="reference",
     )
     shared_trace = go.Scatter(
         x=shared_x, y=shared_y, mode="lines",
-        line=dict(color="#7f8c8d", width=1.5, dash="dot"),
+        line=dict(color=THEME.neutral, width=1.5, dash="dot"),
         hoverinfo="skip", name="shared tags",
     )
 
@@ -844,7 +870,7 @@ def render_subgraph_plot(result: dict, ref_edges: pd.DataFrame,
         node_y.append(y)
         node_text.append(n)
         is_anchor = G.nodes[n]["is_anchor"]
-        node_color.append("#2980b9" if is_anchor else "#95a5a6")
+        node_color.append(THEME.mark if is_anchor else THEME.neutral)
         node_size.append(38 if is_anchor else 28)
 
     node_trace = go.Scatter(
@@ -854,7 +880,8 @@ def render_subgraph_plot(result: dict, ref_edges: pd.DataFrame,
         marker=dict(
             color=node_color,
             size=node_size,
-            line=dict(color="white", width=1.5),
+            opacity=1,
+            line=dict(color=THEME.page, width=1.5),
         ),
         hoverinfo="text",
         name="articles",
@@ -936,9 +963,8 @@ def main() -> None:
     pipe = load_pipeline()
     df = pipe["df"]
     params = render_sidebar(pipe["tags_by_field"])
-    render_hero()
-
     submitted = st.session_state.get("submitted")
+    render_hero(compact=bool(submitted))
     if not submitted:
         st.markdown(
             f'<div class="try-label" style="margin-top:3rem">Searching {df["article_id"].nunique()} '
@@ -1011,8 +1037,8 @@ def main() -> None:
         )
     render_graph(result, ranking, score_col, pipe)
     section("Network view",
-            "The original layout. Blue: starting articles. Grey: reached via the graph. "
-            "Red lines: explicit references. Dotted: shared concepts.",
+            f"The original layout. {MARK.capitalize()}: starting articles. Grey: reached via the graph. "
+            f"{SECOND.capitalize()} lines: explicit references. Dotted: shared concepts.",
             info=INFO["graph_network"], level="subsection")
     render_subgraph_plot(result, pipe["ref_edges"], pipe["edges_weighted"])
     render_chain(result)

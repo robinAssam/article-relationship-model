@@ -185,6 +185,7 @@ annotations are in English while the law and case law are Dutch.
     docs/                       Project overview, schemas, decisions log
 
     src/data/                   Law text, atoms, scoring, graph walk, case law
+    src/theme.py                Colour themes and the theme picker
     src/similarity/             Baselines (BM25, dense, hybrid) and metrics
     src/graph/                  Score spreading over citation and section links
 
@@ -201,6 +202,7 @@ annotations are in English while the law and case law are Dutch.
     outputs/                    Result tables and figures
     notebooks/                  Exploration and experiments
     tests/test_pipeline.py      46 tests
+    tests/test_theme.py         6 tests for the colour themes
 
 
 ## Setup
