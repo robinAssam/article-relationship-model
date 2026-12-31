@@ -8,13 +8,14 @@ answer. This module holds the parts that work on a single judgment:
     bw_citation_spans(text)   the same, with where each citation occurs
     parse_judgment(xml)       metadata, related judgments, full text, facts
     mask_citations(text)      replace article references by [ARTIKEL]
+    article_key(article)      sort key that puts articles in legal order
 
 Masking matters because judges often name the article inside the facts
 ("ingevolge art. 7:453 BW"). Left in, the answer would be part of the
 question and every retrieval system would look better than it is.
 
-Downloading lives in scripts/fetch_caselaw.py, building the dataset in
-scripts/build_study_a.py.
+Downloading lives in scripts/fetch_caselaw.py, the rules of the dataset in
+src/data/study_a.py.
 """
 
 from __future__ import annotations
@@ -46,6 +47,13 @@ def bw_citation_spans(text: str) -> list[tuple[int, int, str]]:
 def bw_citations(text: str) -> set[str]:
     """Book 6/7 BW article citations in a judgment, e.g. {'7:454', '6:162'}."""
     return {article for _, _, article in bw_citation_spans(text)}
+
+
+def article_key(article: str) -> tuple[int, int, str]:
+    """Sort key in legal order: 7:458 < 7:458a < 7:458b < 7:459."""
+    book, num = article.split(":")
+    digits = re.match(r"\d+", num).group()
+    return int(book), int(digits), num[len(digits):]
 
 
 ARTICLE_MASK = "[ARTIKEL]"

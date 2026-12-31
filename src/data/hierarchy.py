@@ -260,16 +260,6 @@ def _error(msg: str) -> dict[str, Any]:
     }
 
 
-TAXONOMY_COLUMNS = [
-    "rechtsgebied",
-    "wetboek",
-    "boek",
-    "titel",
-    "afdeling",
-    "taxonomy_path",
-]
-
-
 def add_taxonomy_columns(df: pd.DataFrame) -> pd.DataFrame:
     """Return a copy of ``df`` with taxonomy columns added.
 

@@ -30,18 +30,16 @@ Usage:
 from __future__ import annotations
 
 import csv
-import json
-import re
 from itertools import combinations
 from pathlib import Path
 
 import numpy as np
 
-DEFAULT_REFERENCES = Path("data/processed/statute_references.csv")
-DEFAULT_STATUTES = Path("data/processed/statutes.jsonl")
+from src.data.statutes import article_section, load_statutes
+from src.paths import STATUTE_REFERENCES, STATUTES
 
 
-def citation_adjacency(ids: list[str], path: Path | str = DEFAULT_REFERENCES) -> np.ndarray:
+def citation_adjacency(ids: list[str], path: Path | str = STATUTE_REFERENCES) -> np.ndarray:
     """1 where one article refers to the other (either direction), else 0."""
     idx = {a: i for i, a in enumerate(ids)}
     A = np.zeros((len(ids), len(ids)))
@@ -53,19 +51,9 @@ def citation_adjacency(ids: list[str], path: Path | str = DEFAULT_REFERENCES) ->
     return A
 
 
-def tree_adjacency(ids: list[str], path: Path | str = DEFAULT_STATUTES) -> np.ndarray:
-    """1 where two articles are in the same section (afdeling), else 0.
-
-    Some afdelingen are split further into paragrafen (6:74-94); articles in
-    different paragrafen of the same afdeling still count as one section. An
-    article outside any afdeling belongs to the level directly above it.
-    """
-    section = {}
-    with Path(path).open(encoding="utf-8") as f:
-        for line in f:
-            art = json.loads(line)
-            m = re.match(r".*?/Afdeling\d+", art["path"])
-            section[art["article_id"]] = m.group(0) if m else art["path"].rsplit("/", 1)[0]
+def tree_adjacency(ids: list[str], path: Path | str = STATUTES) -> np.ndarray:
+    """1 where two articles are in the same section (see article_section), else 0."""
+    section = {art["article_id"]: article_section(art) for art in load_statutes(path)}
     secs = np.array([section[a] for a in ids])
     A = (secs[:, None] == secs[None, :]).astype(float)
     np.fill_diagonal(A, 0.0)

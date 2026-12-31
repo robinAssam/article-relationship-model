@@ -36,50 +36,18 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(PROJECT_ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.data.caselaw import bw_citations, mask_citations, parse_judgment  # noqa: E402
+from src.data.caselaw import mask_citations, parse_judgment  # noqa: E402
+from src.data.statutes import load_statutes  # noqa: E402
+from src.data.study_a import (  # noqa: E402
+    MIN_WORDS, case_groups, judgment_question, load_split, wgbo_judgments,
+)
+from src.paths import PROJECT_ROOT, QUERIES, SPLIT, STUDY_A, TABLES, judgment_xml  # noqa: E402
 
-XML_DIR = PROJECT_ROOT / "data" / "raw" / "case_law" / "xml"
-CITATIONS = PROJECT_ROOT / "data" / "processed" / "caselaw_citations.csv"
-STATUTES = PROJECT_ROOT / "data" / "processed" / "statutes.jsonl"
-OUT_DIR = PROJECT_ROOT / "data" / "processed" / "study_a"
-SUMMARY = PROJECT_ROOT / "outputs" / "tables" / "study_a_dataset_summary.json"
+SUMMARY = TABLES / "study_a_dataset_summary.json"
 
-MIN_WORDS = 80
 DEV_FRACTION = 0.3
-
-
-def _article_key(article: str) -> tuple[int, int, str]:
-    book, num = article.split(":")
-    digits = "".join(c for c in num if c.isdigit())
-    return int(book), int(digits), num
-
-
-def _groups(items: list[dict]) -> dict[str, str]:
-    """ECLI -> group id (the smallest ECLI in the group), by union-find."""
-    parent = {it["ecli"]: it["ecli"] for it in items}
-
-    def find(x: str) -> str:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def union(a: str, b: str) -> None:
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[max(ra, rb)] = min(ra, rb)
-
-    by_facts: dict[str, str] = {}
-    for it in items:
-        for rel in it["related"]:
-            if rel in parent:
-                union(it["ecli"], rel)
-        first = by_facts.setdefault(it["question"], it["ecli"])
-        union(it["ecli"], first)
-    return {e: find(e) for e in parent}
 
 
 def _hash_split(group: str) -> str:
@@ -92,39 +60,31 @@ def main() -> None:
     p.add_argument("--min-words", type=int, default=MIN_WORDS)
     args = p.parse_args()
 
-    corpus = {json.loads(line)["article_id"] for line in STATUTES.open(encoding="utf-8")}
-    with CITATIONS.open(encoding="utf-8") as f:
-        eclis = [r["ecli"] for r in csv.DictReader(f)
-                 if r["set"] == "candidate" and int(r["n_wgbo_articles"]) > 0]
+    corpus = {a["article_id"] for a in load_statutes()}
+    eclis = wgbo_judgments()["ecli"].tolist()
 
     items, dropped = [], Counter()
     for ecli in eclis:
-        j = parse_judgment((XML_DIR / f"{ecli.replace(':', '_')}.xml").read_bytes())
-        answers = sorted(bw_citations(j["text"]) & corpus, key=_article_key)
-        if not j["facts"]:
-            dropped["no facts section found"] += 1
-            continue
-        question, n_masked = mask_citations(j["facts"])
-        if len(question.split()) < args.min_words:
-            dropped[f"facts shorter than {args.min_words} words"] += 1
-            continue
-        if bw_citations(question) & corpus:
-            dropped["article reference left after masking"] += 1
+        j = parse_judgment(judgment_xml(ecli).read_bytes())
+        q = judgment_question(j, corpus, args.min_words)
+        if q["dropped"]:
+            dropped[q["dropped"]] += 1
             continue
         summary, _ = mask_citations(j["summary"])
         items.append({
             "ecli": ecli, "date": j["date"], "court": j["court"], "procedure": j["procedure"],
             "related": j["related"], "facts_method": j["facts_method"],
-            "n_words": len(question.split()), "n_masked": n_masked,
-            "answers": answers, "question": question, "summary": summary,
+            "n_words": len(q["question"].split()), "n_masked": q["n_masked"],
+            "answers": q["answers"], "question": q["question"], "summary": summary,
         })
 
-    group_of = _groups(items)
-    split_file = OUT_DIR / "split.csv"
-    frozen: dict[str, str] = {}
-    if split_file.exists():
-        with split_file.open(encoding="utf-8") as f:
-            frozen = {r["ecli"]: r["split"] for r in csv.DictReader(f)}
+    # One group per case; judgments with identical facts also belong together
+    first_with: dict[str, str] = {}
+    for it in items:
+        first_with.setdefault(it["question"], it["ecli"])
+    group_of = case_groups({it["ecli"]: [*it["related"], first_with[it["question"]]]
+                            for it in items})
+    frozen = load_split()
     group_split: dict[str, str] = {}
     for it in items:  # a group keeps the split any of its members already had
         if it["ecli"] in frozen:
@@ -137,13 +97,13 @@ def main() -> None:
             print(f"warning: {it['ecli']} moved from {frozen[it['ecli']]} to {it['split']} "
                   "(it joined a group on the other side)")
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    with (OUT_DIR / "queries.jsonl").open("w", encoding="utf-8") as f:
+    STUDY_A.mkdir(parents=True, exist_ok=True)
+    with QUERIES.open("w", encoding="utf-8") as f:
         for it in items:
             f.write(json.dumps(it, ensure_ascii=False) + "\n")
     fields = ["ecli", "split", "group", "date", "court", "procedure", "facts_method",
               "n_words", "n_masked", "answers"]
-    with split_file.open("w", encoding="utf-8", newline="") as f:
+    with SPLIT.open("w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
         w.writeheader()
         for it in items:
@@ -182,8 +142,8 @@ def main() -> None:
           f"{summary['questions_with_masked_references']}")
     print(f"  answers per item: {summary['answers_per_item']}")
     print(f"  {len(answer_counts)} of {len(corpus)} corpus articles occur as an answer")
-    print(f"-> {(OUT_DIR / 'queries.jsonl').relative_to(PROJECT_ROOT)}, "
-          f"{split_file.relative_to(PROJECT_ROOT)}, {SUMMARY.relative_to(PROJECT_ROOT)}")
+    print(f"-> {QUERIES.relative_to(PROJECT_ROOT)}, "
+          f"{SPLIT.relative_to(PROJECT_ROOT)}, {SUMMARY.relative_to(PROJECT_ROOT)}")
 
 
 if __name__ == "__main__":

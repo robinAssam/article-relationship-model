@@ -57,13 +57,13 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(PROJECT_ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from src.data.caselaw import parse_judgment  # noqa: E402
+from src.data.study_a import case_groups, training_citations, wgbo_judgments  # noqa: E402
 from src.graph.propagation import (  # noqa: E402
     citation_adjacency, cocitation_counts, minmax, spread, tree_adjacency,
 )
@@ -71,14 +71,9 @@ from src.similarity.retrieval import (  # noqa: E402
     answer_ranks, article_documents, bm25_scores, dense_scores, evaluate, random_scores,
     rrf_fusion, zscore_fusion,
 )
+from src.paths import PROJECT_ROOT, QUERIES, STUDY_A, TABLES, judgment_xml  # noqa: E402
 
-QUERIES = PROJECT_ROOT / "data" / "processed" / "study_a" / "queries.jsonl"
-STATUTES = PROJECT_ROOT / "data" / "processed" / "statutes.jsonl"
-CITATIONS = PROJECT_ROOT / "data" / "processed" / "caselaw_citations.csv"
-SPLIT = PROJECT_ROOT / "data" / "processed" / "study_a" / "split.csv"
-XML_DIR = PROJECT_ROOT / "data" / "raw" / "case_law" / "xml"
-CACHE = PROJECT_ROOT / "data" / "processed" / "study_a" / "cache"
-OUT_DIR = PROJECT_ROOT / "outputs" / "tables"
+CACHE = STUDY_A / "cache"
 
 SYSTEMS = ["random", "popular", "bm25", "dense", "hybrid", "hybrid_rrf", "hybrid_popular",
            "graph_cite", "graph_tree", "graph_both", "graph_cocite", "graph_cocite_tree"]
@@ -131,43 +126,17 @@ def _dense(questions: list[str], docs: list[str], args) -> np.ndarray:
     return scores
 
 
-def _case_groups(related: dict[str, list[str]]) -> dict[str, str]:
-    """ECLI -> one ECLI per case: judgments linked as first instance and appeal."""
-    parent = {e: e for e in related}
-
-    def find(x: str) -> str:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    for e, rels in related.items():
-        for r in rels:
-            if r in parent:
-                a, b = find(e), find(r)
-                parent[max(a, b)] = min(a, b)
-    return {e: find(e) for e in parent}
-
-
 def _citation_counts(items: list[dict], all_items: list[dict],
                      ids: list[str]) -> tuple[np.ndarray, np.ndarray]:
     """Per question: how often judges cite each article (questions x articles)
     and each pair of articles together (questions x articles x articles)."""
-    corpus = set(ids)
-    cited = pd.read_csv(CITATIONS)
-    cited = cited[(cited["set"] == "candidate") & (cited["n_wgbo_articles"] > 0)]
-    articles = {e: set(str(a).split()) & corpus
-                for e, a in zip(cited["ecli"], cited["book6_7_articles"].fillna(""))}
-    split = pd.read_csv(SPLIT).set_index("ecli")["split"].to_dict()
-
+    articles = training_citations(set(ids))
     related = {it["ecli"]: it["related"] for it in all_items}
-    for e in articles:
+    for e in wgbo_judgments()["ecli"]:  # test ones too: they can link two others into one case
         if e not in related:  # dropped judgments are not in queries.jsonl
-            raw = (XML_DIR / f"{e.replace(':', '_')}.xml").read_bytes()
-            related[e] = parse_judgment(raw)["related"]
-    group = _case_groups(related)
+            related[e] = parse_judgment(judgment_xml(e).read_bytes())["related"]
+    group = case_groups(related)
 
-    sources = [e for e in articles if split.get(e) != "test"]
     idx = {a: i for i, a in enumerate(ids)}
 
     def counts(sets: list[set[str]]) -> tuple[np.ndarray, np.ndarray]:
@@ -176,10 +145,10 @@ def _citation_counts(items: list[dict], all_items: list[dict],
             freq[[idx[a] for a in arts]] += 1
         return freq, cocitation_counts(ids, sets)
 
-    freq, pairs = counts([articles[e] for e in sources])
+    freq, pairs = counts(list(articles.values()))
     by_group: dict[str, list[set[str]]] = {}
-    for e in sources:
-        by_group.setdefault(group[e], []).append(articles[e])
+    for e, arts in articles.items():
+        by_group.setdefault(group[e], []).append(arts)
     own = {g: counts(sets) for g, sets in by_group.items()}
     empty = (np.zeros_like(freq), np.zeros_like(pairs))
     own_of = [own.get(group[it["ecli"]], empty) for it in items]
@@ -196,11 +165,11 @@ def main() -> None:
     items = [it for it in all_items if it["split"] == args.split]
     questions = [it["question"] for it in items]
     answers = [it["answers"] for it in items]
-    ids, docs = article_documents(STATUTES)
+    ids, docs = article_documents()
     print(f"{len(items)} {args.split} questions, {len(ids)} articles")
 
     computed: dict[str, np.ndarray] = {}
-    cite, tree = citation_adjacency(ids), tree_adjacency(ids, STATUTES)
+    cite, tree = citation_adjacency(ids), tree_adjacency(ids)
     popularity, cocite = _citation_counts(items, all_items, ids)
 
     def scores_of(system: str) -> np.ndarray:
@@ -254,7 +223,7 @@ def main() -> None:
         per_query.append(pq)
         print(f"{system:>10}: " + "  ".join(f"{k} {v:.3f}" for k, v in summary.items()))
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    TABLES.mkdir(parents=True, exist_ok=True)
     if args.sweep:
         rows = []
         grid = ([("cite", b, 0.0, 0.0) for b in SWEEP_BETAS]
@@ -272,14 +241,14 @@ def main() -> None:
             rows.append({"links": "popular", "beta_popular": b,
                          **evaluate(fused, ids, answers)[1]})
         sweep = pd.DataFrame(rows).fillna(0.0)
-        sweep.to_csv(OUT_DIR / f"graph_sweep_{args.split}.csv", index=False)
+        sweep.to_csv(TABLES / f"graph_sweep_{args.split}.csv", index=False)
         best = sweep.loc[sweep.groupby("links")["ndcg@10"].idxmax()]
         print("best spreading strength per link type (by nDCG@10):")
         print(best[["links", "beta_cite", "beta_tree", "beta_cocite", "beta_popular", "mrr",
                     "recall@10", "ndcg@10"]]
               .to_string(index=False))
 
-    stem = OUT_DIR / f"baselines_{args.split}"
+    stem = TABLES / f"baselines_{args.split}"
     pd.concat(per_query).to_csv(f"{stem}_per_query.csv", index=False)
     pd.DataFrame(per_answer).to_csv(f"{stem}_answer_ranks.csv", index=False)
     config = {k: v for k, v in vars(args).items() if k not in ("final", "sweep")}

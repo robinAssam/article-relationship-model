@@ -29,10 +29,12 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(PROJECT_ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.data.statutes import parse_bwb  # noqa: E402
+from src.paths import (  # noqa: E402
+    ANNOTATIONS, PROCESSED, RAW_STATUTES, STATUTE_REFERENCES, STATUTES, TABLES,
+)
 
 REPO = "https://repository.officiele-overheidspublicaties.nl/bwb"
 
@@ -51,17 +53,17 @@ SOURCES = {
     },
 }
 
-RAW_DIR = PROJECT_ROOT / "data" / "raw" / "statutes"
-PROCESSED = PROJECT_ROOT / "data" / "processed"
-TABLES = PROJECT_ROOT / "outputs" / "tables"
 
-
+# Downloads a URL and returns the bytes.
+# Used in latest_version for the manifest and in main for the statute XML.
 def fetch(url: str) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": "statute-research-script"})
     with urllib.request.urlopen(req, timeout=60) as resp:
         return resp.read()
 
 
+# Looks up the newest version id of a statute in its manifest.
+# Used in main when no version is pinned with --version.
 def latest_version(bwb_id: str) -> str:
     manifest = fetch(f"{REPO}/{bwb_id}/manifest.xml").decode("utf-8")
     m = re.search(r'_latestItem="([^"/]+)/', manifest)
@@ -70,10 +72,14 @@ def latest_version(bwb_id: str) -> str:
     return m.group(1)
 
 
+# Lowercases text and strips punctuation so texts can be compared.
+# Used in check_annotations on both the atom text and the official text.
 def _norm(text: str) -> str:
     return re.sub(r"[^a-z0-9à-ÿ]+", " ", text.lower()).strip()
 
 
+# How much of the atom text shows up, in order, in the official text (0 to 1).
+# Used in check_annotations when the atom isn't found word for word.
 def _coverage(atom: str, official: str) -> float:
     """Share of the atom's characters found, in order, in the official text."""
     from difflib import SequenceMatcher
@@ -84,6 +90,8 @@ def _coverage(atom: str, official: str) -> float:
     return sum(b.size for b in blocks) / len(atom)
 
 
+# Compares the Dutch text of each annotated atom with the downloaded official article.
+# Used in main to write annotation_text_check.csv.
 def check_annotations(articles: list[dict]) -> list[dict]:
     """Compare each annotated atom's Dutch text with the official article text.
 
@@ -100,7 +108,7 @@ def check_annotations(articles: list[dict]) -> list[dict]:
     from src.data.atom_table import build_atom_table, drop_synthetic
 
     official = {a["article_id"]: a for a in articles}
-    atoms = drop_synthetic(build_atom_table(PROJECT_ROOT / "data" / "annotations"))
+    atoms = drop_synthetic(build_atom_table(ANNOTATIONS))
     rows = []
     for atom in atoms.itertuples(index=False):
         text = _norm(atom.text_nl or "")
@@ -124,6 +132,8 @@ def check_annotations(articles: list[dict]) -> list[dict]:
     return rows
 
 
+# Downloads (or with --offline re-reads) the statutes, parses them into articles and
+# writes statutes.jsonl, statute_references.csv and annotation_text_check.csv.
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--version", action="append", default=[], metavar="ID=VERSION",
@@ -133,22 +143,22 @@ def main() -> None:
     args = parser.parse_args()
     pinned = dict(v.split("=", 1) for v in args.version)
 
-    RAW_DIR.mkdir(parents=True, exist_ok=True)
+    RAW_STATUTES.mkdir(parents=True, exist_ok=True)
     PROCESSED.mkdir(parents=True, exist_ok=True)
-    sources_file = RAW_DIR / "sources.json"
+    sources_file = RAW_STATUTES / "sources.json"
     previous = json.loads(sources_file.read_text("utf-8")) if sources_file.exists() else {}
 
     sources, articles = {}, []
     for bwb_id, cfg in SOURCES.items():
         if args.offline:
             version = previous[bwb_id]["version"]
-            raw = (RAW_DIR / f"{bwb_id}_{version}.xml").read_bytes()
+            raw = (RAW_STATUTES / f"{bwb_id}_{version}.xml").read_bytes()
         else:
             version = pinned.get(bwb_id) or latest_version(bwb_id)
             url = f"{REPO}/{bwb_id}/{version}/xml/{bwb_id}_{version}.xml"
             print(f"Downloading {bwb_id} version {version} ...")
             raw = fetch(url)
-            (RAW_DIR / f"{bwb_id}_{version}.xml").write_bytes(raw)
+            (RAW_STATUTES / f"{bwb_id}_{version}.xml").write_bytes(raw)
             sources[bwb_id] = {
                 "version": version, "url": url,
                 "sha256": hashlib.sha256(raw).hexdigest(),
@@ -162,12 +172,12 @@ def main() -> None:
     if not args.offline:
         sources_file.write_text(json.dumps(sources, indent=2), "utf-8")
 
-    with (PROCESSED / "statutes.jsonl").open("w", encoding="utf-8", newline="\n") as f:
+    with STATUTES.open("w", encoding="utf-8", newline="\n") as f:
         for a in articles:
             f.write(json.dumps(a, ensure_ascii=False) + "\n")
 
     refs = [{"source_article": a["article_id"], **r} for a in articles for r in a["references"]]
-    with (PROCESSED / "statute_references.csv").open("w", encoding="utf-8", newline="") as f:
+    with STATUTE_REFERENCES.open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=["source_article", "source_lid", "ref_text",
                                                "target_article", "target_lid", "target_bwb",
                                                "target_path"])

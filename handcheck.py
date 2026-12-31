@@ -22,7 +22,6 @@ time they are opened. Local tool only: not part of the deployed app.
 from __future__ import annotations
 
 import html
-import json
 import re
 import sys
 import time
@@ -32,20 +31,17 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-PROJECT_ROOT = Path(__file__).resolve().parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+_ROOT = str(Path(__file__).resolve().parent)
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
 
-from src.data.caselaw import bw_citation_spans, bw_citations, mask_citations, parse_judgment  # noqa: E402
+from src.data import study_a  # noqa: E402
+from src.data.caselaw import bw_citation_spans, parse_judgment  # noqa: E402
+from src.data.statutes import load_statutes  # noqa: E402
+from src.paths import HANDCHECK_SAMPLE, PROJECT_ROOT, VALIDATION, XML_DIR, judgment_xml  # noqa: E402
 
-SAMPLE = PROJECT_ROOT / "data" / "validation" / "handcheck_sample.csv"
-OUT_DIR = PROJECT_ROOT / "data" / "validation"
-XML_DIR = PROJECT_ROOT / "data" / "raw" / "case_law" / "xml"
-STATUTES = PROJECT_ROOT / "data" / "processed" / "statutes.jsonl"
-SPLIT = PROJECT_ROOT / "data" / "processed" / "study_a" / "split.csv"
 API = "https://data.rechtspraak.nl/uitspraken/content"
-MIN_WORDS = 80  # as in scripts/build_study_a.py
-CONTEXT = 300   # characters shown either side of a citation
+CONTEXT = 300  # characters shown either side of a citation
 
 FACTS_FOUND = {
     "clean": "Correct: this is the facts section, complete",
@@ -95,29 +91,18 @@ e.g. because the judgment only names it in words.
 
 @st.cache_data
 def load_sample() -> pd.DataFrame:
-    return pd.read_csv(SAMPLE)
+    return pd.read_csv(HANDCHECK_SAMPLE)
 
 
 @st.cache_data
 def load_corpus() -> dict[str, str]:
     """Article id -> article text, shown next to each answer as a reminder."""
-    out = {}
-    with STATUTES.open(encoding="utf-8") as f:
-        for line in f:
-            art = json.loads(line)
-            out[art["article_id"]] = art["text"]
-    return out
+    return {a["article_id"]: a["text"] for a in load_statutes()}
 
 
 @st.cache_data
 def load_split() -> dict[str, str]:
-    if not SPLIT.exists():
-        return {}
-    return dict(pd.read_csv(SPLIT, usecols=["ecli", "split"]).itertuples(index=False))
-
-
-def xml_path(ecli: str) -> Path:
-    return XML_DIR / f"{ecli.replace(':', '_')}.xml"
+    return study_a.load_split()
 
 
 def download(ecli: str) -> None:
@@ -129,34 +114,25 @@ def download(ecli: str) -> None:
     with urllib.request.urlopen(req, timeout=120) as r:
         body = r.read()
     XML_DIR.mkdir(parents=True, exist_ok=True)
-    xml_path(ecli).write_bytes(body)
+    judgment_xml(ecli).write_bytes(body)
     time.sleep(0.25)  # be polite to the public API
 
 
 @st.cache_data(show_spinner=False)
 def load_judgment(ecli: str) -> dict:
     """The judgment parsed as build_study_a.py sees it, plus why it was kept or dropped."""
-    if not xml_path(ecli).exists():
+    if not judgment_xml(ecli).exists():
         download(ecli)
-    j = parse_judgment(xml_path(ecli).read_bytes())
-    corpus = load_corpus()
-    j["answers"] = sorted(bw_citations(j["text"]) & set(corpus),
-                          key=lambda a: (a[0], int(re.match(r"\d+", a[2:]).group())))
-    j["question"], j["n_masked"] = mask_citations(j["facts"]) if j["facts"] else ("", 0)
-    if not j["facts"]:
-        j["status"] = "dropped: no facts section found"
-    elif len(j["question"].split()) < MIN_WORDS:
-        j["status"] = f"dropped: facts shorter than {MIN_WORDS} words"
-    elif bw_citations(j["question"]) & set(corpus):
-        j["status"] = "dropped: article reference left after masking"
-    else:
-        j["status"] = "in the dataset"
+    j = parse_judgment(judgment_xml(ecli).read_bytes())
+    q = study_a.judgment_question(j, set(load_corpus()))
+    dropped = q.pop("dropped")
+    j.update(q, status=f"dropped: {dropped}" if dropped else "in the dataset")
     return j
 
 
 def labels_path(annotator: str) -> Path:
     slug = re.sub(r"[^a-z0-9]+", "_", annotator.lower()).strip("_")
-    return OUT_DIR / f"handcheck_{slug}.csv"
+    return VALIDATION / f"handcheck_{slug}.csv"
 
 
 def load_labels(annotator: str) -> dict[str, dict]:
@@ -339,7 +315,7 @@ def results_page(annotator: str, labels: dict[str, dict]) -> None:
 
 def main() -> None:
     st.set_page_config(page_title="Hand check", layout="wide")
-    if not SAMPLE.exists():
+    if not HANDCHECK_SAMPLE.exists():
         st.error("No sample yet: run `python scripts/sample_handcheck.py` first.")
         return
     sample = load_sample()

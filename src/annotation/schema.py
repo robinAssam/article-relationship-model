@@ -25,11 +25,13 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field
-from datetime import date
 from pathlib import Path
 from typing import Literal
 
 ConditionType = Literal["pre_condition", "post_condition"]
+
+""" to ask: need to figure out where a deontic field
+(obligation / permission / prohibition) would go"""
 
 
 @dataclass
@@ -67,7 +69,7 @@ class Atom:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, d: dict) -> "Atom":
+    def from_dict(cls, d: dict) -> Atom:
         return cls(**d)
 
 
@@ -84,8 +86,3 @@ def load_atoms(path: str | Path) -> list[Atom]:
     with Path(path).open(encoding="utf-8") as f:
         data = json.load(f)
     return [Atom.from_dict(d) for d in data]
-
-
-def today_iso() -> str:
-    """Return today's date as YYYY-MM-DD (useful for `annotated_at`)."""
-    return date.today().isoformat()

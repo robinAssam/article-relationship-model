@@ -1,0 +1,16 @@
+# Code checks: unused imports and variables, likely bugs, outdated syntax.
+#
+#     ruff check          report problems
+#     ruff check --fix    fix the ones that are safe to fix
+target-version = "py312"
+extend-exclude = ["private"]
+
+[lint]
+select = ["E", "F", "W", "B", "UP"]
+ignore = [
+    "E501",  # line length: judged by eye
+    "B905",  # zip() without strict=
+]
+
+[lint.per-file-ignores]
+"notebooks/*.ipynb" = ["E402"]  # imports come after finding the project root

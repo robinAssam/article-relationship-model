@@ -9,7 +9,7 @@ Usage:
     from src.data.statutes import parse_bwb, load_statutes
 
     articles = parse_bwb(xml_bytes, prefixes=["/Boek7/Titeldeel7/Afdeling5"])
-    df = load_statutes()          # data/processed/statutes.jsonl as a DataFrame
+    articles = load_statutes()    # the same records, from data/processed/statutes.jsonl
 
 Downloading lives in scripts/fetch_statutes.py.
 """
@@ -21,15 +21,13 @@ import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-import pandas as pd
+from src.paths import STATUTES
 
 # Structural levels above an article, outermost first
 LEVELS = ["boek", "titeldeel", "afdeling", "paragraaf", "sub-paragraaf"]
 
 # Never part of the legal text
 _SKIP_TAGS = {"meta-data", "kop", "lidnr"}
-
-DEFAULT_PROCESSED = Path("data/processed/statutes.jsonl")
 
 
 def _clean(text: str) -> str:
@@ -135,7 +133,7 @@ def parse_bwb(
             {"lid": (lid.findtext("lidnr") or "").strip(), "text": _text(lid)}
             for lid in art.findall("lid")
         ] or [{"lid": "", "text": _text(art)}]
-        text = " ".join(l["text"] for l in lids)
+        text = " ".join(lid["text"] for lid in lids)
 
         references = []
         for ref in art.iter("intref"):
@@ -170,7 +168,18 @@ def parse_bwb(
     return articles, repealed
 
 
-def load_statutes(path: str | Path = DEFAULT_PROCESSED) -> pd.DataFrame:
-    """Load the processed statute records (one row per article)."""
+def load_statutes(path: str | Path = STATUTES) -> list[dict]:
+    """Load the processed statute records (one dict per article), in corpus order."""
     with Path(path).open(encoding="utf-8") as f:
-        return pd.DataFrame([json.loads(line) for line in f if line.strip()])
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def article_section(article: dict) -> str:
+    """The afdeling an article belongs to, e.g. "/Boek6/Titeldeel1/Afdeling9".
+
+    Some afdelingen are split further into paragrafen (6:74-94); those
+    articles still belong to their afdeling. An article outside any afdeling
+    belongs to the level directly above it.
+    """
+    m = re.match(r".*?/Afdeling\d+", article["path"])
+    return m.group(0) if m else article["path"].rsplit("/", 1)[0]

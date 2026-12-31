@@ -25,17 +25,15 @@ import warnings
 from datetime import datetime
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(PROJECT_ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pandas as pd  # noqa: E402
 
 from src.data.atom_table import (  # noqa: E402
-    NORMALIZE_MODES, build_atom_table, compute_tag_similarities, drop_synthetic,
-    evaluate_article_retrieval,
+    DEFAULT_SEMANTIC_MODEL, NORMALIZE_MODES, build_atom_table, compute_tag_similarities,
+    drop_synthetic, evaluate_article_retrieval,
 )
-
-OUT_DIR = PROJECT_ROOT / "outputs" / "tables"
+from src.paths import ANNOTATIONS, PROJECT_ROOT, TABLES  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:
@@ -45,7 +43,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--normalize", choices=NORMALIZE_MODES, default="cosine")
     p.add_argument("--agg", choices=["max", "sum"], default="max",
                    help="how atom scores become an article score")
-    p.add_argument("--encoder", default="sentence-transformers/all-mpnet-base-v2",
+    p.add_argument("--encoder", default=DEFAULT_SEMANTIC_MODEL,
                    help="sentence-transformer for the semantic channel; 'none' disables it")
     p.add_argument("--threshold", type=float, default=0.55,
                    help="minimum tag similarity for a semantic match")
@@ -60,7 +58,7 @@ def main() -> None:
     args = parse_args()
     warnings.filterwarnings("ignore", message="Filter left no candidates")
 
-    df = drop_synthetic(build_atom_table(PROJECT_ROOT / "data" / "annotations"))
+    df = drop_synthetic(build_atom_table(ANNOTATIONS))
     print(f"{len(df)} atoms across {df['article_id'].nunique()} real articles")
 
     sim_pairs = None
@@ -76,7 +74,7 @@ def main() -> None:
         "n_articles": int(df["article_id"].nunique()),
         "run_at": datetime.now().isoformat(timespec="seconds"),
     }
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    TABLES.mkdir(parents=True, exist_ok=True)
 
     if args.sweep:
         rows = []
@@ -88,7 +86,7 @@ def main() -> None:
                 )
                 rows.append({"normalize": norm, "alpha": alpha, **s})
         table = pd.DataFrame(rows)
-        table.to_csv(OUT_DIR / f"{args.name}_sweep.csv", index=False)
+        table.to_csv(TABLES / f"{args.name}_sweep.csv", index=False)
         summary = {"sweep_rows": len(rows)}
         print(table[["normalize", "alpha", "mrr", "hit@1", "hit@3", "hit@10"]].to_string(index=False))
     else:
@@ -96,13 +94,13 @@ def main() -> None:
             df, sim_pairs=sim_pairs, alpha=args.alpha, normalize=args.normalize,
             article_agg=args.agg, filter_fields=args.filter_fields,
         )
-        per_query.to_csv(OUT_DIR / f"{args.name}_per_query.csv", index=False)
+        per_query.to_csv(TABLES / f"{args.name}_per_query.csv", index=False)
         for k, v in summary.items():
             print(f"  {k:24s} {v}")
 
-    with open(OUT_DIR / f"{args.name}_summary.json", "w", encoding="utf-8") as f:
+    with open(TABLES / f"{args.name}_summary.json", "w", encoding="utf-8") as f:
         json.dump({"config": config, "summary": summary}, f, indent=2)
-    print(f"Saved to {OUT_DIR.relative_to(PROJECT_ROOT)}/{args.name}_*")
+    print(f"Saved to {TABLES.relative_to(PROJECT_ROOT)}/{args.name}_*")
 
 
 if __name__ == "__main__":

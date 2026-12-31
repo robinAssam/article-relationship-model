@@ -24,13 +24,11 @@ from __future__ import annotations
 
 import csv
 import json
-import re
 import sys
 import textwrap
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(PROJECT_ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import matplotlib  # noqa: E402
 
@@ -39,11 +37,11 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
-PROCESSED = PROJECT_ROOT / "data" / "processed"
-ANNOTATIONS = PROJECT_ROOT / "data" / "annotations"
-TABLES = PROJECT_ROOT / "outputs" / "tables"
-FIGURES = PROJECT_ROOT / "outputs" / "figures"
-INDEX = PROJECT_ROOT / "data" / "raw" / "case_law" / "index.csv"
+from src.data.statutes import article_section, load_statutes  # noqa: E402
+from src.data.study_a import training_citations, wgbo_judgments  # noqa: E402
+from src.paths import (  # noqa: E402
+    ANNOTATIONS, CASELAW_INDEX, CITATIONS, FIGURES, PROJECT_ROOT, STATUTE_REFERENCES, TABLES,
+)
 
 # Civil judgments with text on rechtspraak.nl, 2000-2026, as indexed by
 # scripts/fetch_caselaw.py; used when the (git-ignored) index is not present
@@ -94,20 +92,6 @@ plt.rcParams.update({
 })
 
 
-def _articles() -> list[dict]:
-    with (PROCESSED / "statutes.jsonl").open(encoding="utf-8") as f:
-        return [json.loads(line) for line in f]
-
-
-def _section(article: dict) -> str:
-    """The afdeling an article belongs to, e.g. "/Boek6/Titeldeel1/Afdeling9".
-
-    Some afdelingen are split further into paragrafen (6:74-94); those
-    articles still belong to their afdeling.
-    """
-    return re.match(r".*?/Afdeling\d+", article["path"]).group(0)
-
-
 def _annotated() -> set[str]:
     return {p.stem.replace("_", ":") for p in ANNOTATIONS.glob("[67]_*.json")}
 
@@ -120,15 +104,15 @@ def _save(fig, name: str) -> None:
 
 
 def corpus_map() -> None:
-    arts, annotated = _articles(), _annotated()
+    arts, annotated = load_statutes(), _annotated()
     rows = []
     for path, (name, span, colour) in SECTIONS.items():
-        ids = [a["article_id"] for a in arts if _section(a) == path]
+        ids = [a["article_id"] for a in arts if article_section(a) == path]
         rows.append((f"{name}\n{span}", sum(i in annotated for i in ids), len(ids), colour))
 
     fig, ax = plt.subplots(figsize=(8, 3.6))
     y = np.arange(len(rows))[::-1]
-    for yi, (label, done, total, colour) in zip(y, rows):
+    for yi, (_, done, total, colour) in zip(y, rows):
         ax.barh(yi, done, color=colour, height=0.6)
         ax.barh(yi, total - done, left=done, color=colour, alpha=0.22, height=0.6)
         ax.text(total + 0.4, yi, f"{done} of {total} annotated", va="center", color=MUTED, fontsize=9)
@@ -143,26 +127,24 @@ def corpus_map() -> None:
 
 
 def data_funnel() -> None:
-    if INDEX.exists():
-        with INDEX.open(encoding="utf-8") as f:
+    if CASELAW_INDEX.exists():
+        with CASELAW_INDEX.open(encoding="utf-8") as f:
             indexed = sum(1 for _ in f) - 1
     else:
         indexed = INDEXED_JUDGMENTS
-    cites = pd.read_csv(PROCESSED / "caselaw_citations.csv", dtype=str).fillna("")
-    cand = cites[cites["set"] == "candidate"]
-    wgbo = int((cand["n_wgbo_articles"].astype(int) > 0).sum())
+    candidates = int((pd.read_csv(CITATIONS)["set"] == "candidate").sum())
     summary = json.loads((TABLES / "study_a_dataset_summary.json").read_text(encoding="utf-8"))
     dev, test = summary["split"]["dev"], summary["split"]["test"]
 
     stages = [
         ("Civil judgments on rechtspraak.nl\nwith full text, 2000–2026", indexed),
-        ("Medical terms in title or summary\n(downloaded)", len(cand)),
-        ("Cite at least one WGBO article", wgbo),
+        ("Medical terms in title or summary\n(downloaded)", candidates),
+        ("Cite at least one WGBO article", len(wgbo_judgments())),
         ("Facts section found and usable\n(the study A questions)", summary["items"]),
     ]
     fig, ax = plt.subplots(figsize=(8, 3.4))
     y = np.arange(len(stages))[::-1]
-    for yi, (label, n) in zip(y, stages):
+    for yi, (_, n) in zip(y, stages):
         ax.barh(yi, n, color="#0072B2", alpha=0.35 + 0.15 * (len(stages) - yi), height=0.6)
         ax.text(n * 1.15, yi, f"{n:,}", va="center", fontweight="bold")
     ax.set_xscale("log")
@@ -260,12 +242,8 @@ def popularity_split(split: str = "dev", n_common: int = 10, k: int = 10) -> Non
     "Most-cited" is counted over the judgments that are never test questions,
     the same counts the popularity baseline uses.
     """
-    corpus = {a["article_id"] for a in _articles()}
-    cited = pd.read_csv(PROCESSED / "caselaw_citations.csv")
-    cited = cited[(cited["set"] == "candidate") & (cited["n_wgbo_articles"] > 0)]
-    split_of = pd.read_csv(PROCESSED / "study_a" / "split.csv").set_index("ecli")["split"]
-    counts = pd.Series([a for e, x in zip(cited["ecli"], cited["book6_7_articles"].fillna(""))
-                        if split_of.get(e) != "test" for a in set(x.split()) & corpus])
+    corpus = {a["article_id"] for a in load_statutes()}
+    counts = pd.Series([a for articles in training_citations(corpus).values() for a in articles])
     common = set(counts.value_counts().index[:n_common])
 
     ranks = pd.read_csv(TABLES / f"baselines_{split}_answer_ranks.csv")
@@ -304,7 +282,7 @@ def blind_spots(split: str = "dev", n_articles: int = 11, k: int = 10) -> None:
     shown = ["bm25", "dense", "hybrid_rrf", "graph_both"]
     counts = ranks[ranks["system"] == "bm25"]["article"].value_counts()
     articles = counts.index[:n_articles].tolist()
-    names = {a["article_id"]: _short_name(a["article_id"]) for a in _articles()}
+    names = {a["article_id"]: _short_name(a["article_id"]) for a in load_statutes()}
 
     share = np.zeros((len(articles), len(shown)))
     found = np.zeros_like(share, dtype=int)
@@ -348,11 +326,11 @@ def _short_name(article: str) -> str:
 
 
 def citation_links() -> None:
-    arts = _articles()
+    arts = load_statutes()
     ids = [a["article_id"] for a in arts]
-    section = {a["article_id"]: _section(a) for a in arts}
+    section = {a["article_id"]: article_section(a) for a in arts}
     links = set()
-    with (PROCESSED / "statute_references.csv").open(encoding="utf-8") as f:
+    with STATUTE_REFERENCES.open(encoding="utf-8") as f:
         for r in csv.DictReader(f):
             s, t = r["source_article"], r["target_article"]
             if s in section and t in section and s != t:
@@ -362,7 +340,7 @@ def citation_links() -> None:
     # One block per article, so every bar can be counted against the axis
     fig, ax = plt.subplots(figsize=(8, 3.6))
     y = np.arange(len(SECTIONS))[::-1]
-    for yi, (path, (name, span, colour)) in zip(y, SECTIONS.items()):
+    for yi, (path, (_, _, colour)) in zip(y, SECTIONS.items()):
         members = [a for a in ids if section[a] == path]
         n_linked = sum(a in linked for a in members)
         for i in range(len(members)):

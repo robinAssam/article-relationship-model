@@ -28,7 +28,6 @@ Usage:
 
 from __future__ import annotations
 
-import json
 import math
 import re
 from pathlib import Path
@@ -36,7 +35,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-DEFAULT_STATUTES = Path("data/processed/statutes.jsonl")
+from src.data.statutes import load_statutes
+from src.paths import STATUTES
+
 KS = (1, 5, 10, 20)
 NDCG_K = 10
 
@@ -57,17 +58,12 @@ def tokenize(text: str) -> list[str]:
     return [w for w in _WORD.findall(text.lower()) if len(w) > 1 and w not in _STOPWORDS]
 
 
-def article_documents(path: Path | str = DEFAULT_STATUTES) -> tuple[list[str], list[str]]:
+def article_documents(path: Path | str = STATUTES) -> tuple[list[str], list[str]]:
     """(article ids, article texts) in corpus order. The text is the statute
     text only: no article number (the questions have theirs masked) and no
     headings from the legal tree (that structure is a later system)."""
-    ids, docs = [], []
-    with Path(path).open(encoding="utf-8") as f:
-        for line in f:
-            art = json.loads(line)
-            ids.append(art["article_id"])
-            docs.append(art["text"])
-    return ids, docs
+    articles = load_statutes(path)
+    return [a["article_id"] for a in articles], [a["text"] for a in articles]
 
 
 def bm25_scores(questions: list[str], docs: list[str], k1: float = 1.5,

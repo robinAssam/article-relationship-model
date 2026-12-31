@@ -84,7 +84,7 @@ def main() -> None:
             # remove files from earlier deploys that no longer exist locally
             delete_patterns=["src/**", "data/**", "*.py"],
         )
-    print(f"\nUploaded. The Space builds itself (first build takes ~10 minutes):")
+    print("\nUploaded. The Space builds itself (first build takes ~10 minutes):")
     print(f"  https://huggingface.co/spaces/{args.space}")
     print("Remember to add ANTHROPIC_API_KEY and APP_PASSWORD under Settings > "
           "Variables and secrets.")

@@ -325,7 +325,7 @@ class StatuteParsingTest(unittest.TestCase):
 
     def test_lid_text_excludes_numbers_and_metadata(self):
         lids = self.by_id["7:454"]["lids"]
-        self.assertEqual([l["lid"] for l in lids], ["1", "3"])
+        self.assertEqual([lid["lid"] for lid in lids], ["1", "3"])
         self.assertEqual(lids[0]["text"], "De hulpverlener richt een dossier in.")
         self.assertNotIn("noise", self.by_id["7:454"]["text"])
 
@@ -536,13 +536,39 @@ class PropagationTest(unittest.TestCase):
 
 
 class CaseGroupTest(unittest.TestCase):
-    """Judgments of one case (first instance, appeal) are grouped (scripts/run_baselines.py)."""
+    """Judgments of one case (first instance, appeal) are grouped (src/data/study_a.py)."""
 
     def test_linked_judgments_share_a_group(self):
-        sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
-        from run_baselines import _case_groups
-        g = _case_groups({"B": ["A"], "A": [], "C": ["X"], "D": ["C"]})
+        from src.data.study_a import case_groups
+        g = case_groups({"B": ["A"], "A": [], "C": ["X"], "D": ["C"]})
         self.assertEqual((g["A"], g["B"], g["C"], g["D"]), ("A", "A", "C", "C"))
+
+
+class StudyARulesTest(unittest.TestCase):
+    """What becomes a question, and in which order answers are listed (src/data/study_a.py)."""
+
+    CORPUS = {"7:453", "7:458", "7:458a", "6:162"}
+
+    def _question(self, facts, text="", min_words=3):
+        from src.data.study_a import judgment_question
+        return judgment_question({"facts": facts, "text": text}, self.CORPUS, min_words)
+
+    def test_kept_judgment_is_masked_and_answers_are_in_legal_order(self):
+        q = self._question("Eiser beroept zich op artikel 7:453 BW.",
+                           "7:458a BW, 7:458 BW, 6:162 BW en 7:999 BW")
+        self.assertIsNone(q["dropped"])
+        self.assertEqual((q["question"], q["n_masked"]), ("Eiser beroept zich op [ARTIKEL].", 1))
+        self.assertEqual(q["answers"], ["6:162", "7:458", "7:458a"])
+
+    def test_reasons_for_dropping(self):
+        self.assertEqual(self._question("")["dropped"], "no facts section found")
+        self.assertEqual(self._question("Te kort.")["dropped"], "facts shorter than 3 words")
+
+    def test_default_paths_work_from_any_directory(self):
+        from src.graph.propagation import citation_adjacency
+        from src.paths import STATUTE_REFERENCES, STATUTES
+        self.assertTrue(STATUTES.is_absolute() and STATUTE_REFERENCES.is_absolute())
+        self.assertEqual(citation_adjacency(["7:453"]).shape, (1, 1))
 
 
 if __name__ == "__main__":

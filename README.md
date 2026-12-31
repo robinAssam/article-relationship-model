@@ -184,6 +184,7 @@ annotations are in English while the law and case law are Dutch.
     docs/methodology/           One note per stage, with figures
     docs/                       Project overview, schemas, decisions log
 
+    src/paths.py                Where every data and result file lives
     src/data/                   Law text, atoms, scoring, graph walk, case law
     src/theme.py                Colour themes and the theme picker
     src/similarity/             Baselines (BM25, dense, hybrid) and metrics
@@ -201,7 +202,7 @@ annotations are in English while the law and case law are Dutch.
     data/                       Annotations, processed law text and citations
     outputs/                    Result tables and figures
     notebooks/                  Exploration and experiments
-    tests/test_pipeline.py      46 tests
+    tests/test_pipeline.py      49 tests
     tests/test_theme.py         6 tests for the colour themes
 
 
@@ -220,5 +221,6 @@ From the repo root:
 
     streamlit run app.py                     # the app
     python -m unittest discover tests        # tests
+    ruff check                               # unused code and likely bugs
     python scripts/run_baselines.py          # baselines on dev
     python scripts/make_figures.py           # figures

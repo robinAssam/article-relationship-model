@@ -241,41 +241,6 @@ def show_tag_weights(
     return out.reset_index(drop=True)
 
 
-def edges_per_atom(df: pd.DataFrame, edges: pd.DataFrame) -> pd.DataFrame:
-    """Augment the atom table with a count of cross-article edges per atom.
-
-    Useful for spotting hub atoms (many edges) and isolated atoms (zero).
-    """
-    counts_a = edges.groupby("atom_a").size().rename("edges_out")
-    counts_b = edges.groupby("atom_b").size().rename("edges_in")
-    augmented = df[["atom_id", "article_id", "lid", "condition_type"]].copy()
-    augmented = augmented.merge(counts_a, left_on="atom_id",
-                                right_index=True, how="left")
-    augmented = augmented.merge(counts_b, left_on="atom_id",
-                                right_index=True, how="left")
-    augmented[["edges_out", "edges_in"]] = (
-        augmented[["edges_out", "edges_in"]].fillna(0).astype(int)
-    )
-    augmented["total_edges"] = augmented["edges_out"] + augmented["edges_in"]
-    return augmented.sort_values("total_edges", ascending=False)
-
-
-def atom_pair_matrix(edges: pd.DataFrame) -> pd.DataFrame:
-    """Collapse the long edge table into one row per atom pair.
-
-    Each row shows the two atoms and how many edges of each field type
-    connect them. Useful for finding the most tightly connected pairs.
-    """
-    pivot = (
-        edges
-        .groupby(["atom_a", "atom_b", "field"])["strength"]
-        .sum()
-        .unstack(fill_value=0)
-    )
-    pivot["total"] = pivot.sum(axis=1)
-    return pivot.sort_values("total", ascending=False)
-
-
 def add_edge_summary(
     df: pd.DataFrame,
     edges_df: pd.DataFrame,
@@ -331,31 +296,7 @@ def article_connectivity(edges_df: pd.DataFrame) -> pd.DataFrame:
     return grouped
 
 
-def show_atom(df: pd.DataFrame, atom_id: str) -> None:
-    """Pretty-print a single atom by id."""
-    matches = df[df["atom_id"] == atom_id]
-    if matches.empty:
-        print(f"No atom found with id {atom_id!r}")
-        return
-    row = matches.iloc[0]
-    print()
-    print("=" * 70)
-    print(f"{row['atom_id']}   [{row['condition_type']}]")
-    print("=" * 70)
-    print(f"  EN: {row['text']}")
-    print(f"  NL: {row['text_nl']}")
-    print()
-    for field in LIST_FIELDS:
-        vals = row[field]
-        if vals:
-            print(f"  {field:22s} {vals}")
-    if row.get("notes"):
-        print()
-        print(f"  notes: {row['notes']}")
-    print()
-
-
-DEFAULT_SEMANTIC_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+DEFAULT_SEMANTIC_MODEL = "sentence-transformers/all-mpnet-base-v2"
 
 
 def unique_tags_by_field(df: pd.DataFrame) -> dict[str, list[str]]:
@@ -386,10 +327,8 @@ def compute_tag_similarities(
     df : pd.DataFrame
         Atom table from build_atom_table().
     model_name : str
-        Hugging Face sentence-transformer checkpoint. Default is a small
-        multilingual model (~120 MB) that handles Dutch reasonably well.
-        Override with e.g. 'sentence-transformers/paraphrase-multilingual-
-        mpnet-base-v2' for stronger results at higher cost.
+        Hugging Face sentence-transformer checkpoint. The default (~420 MB)
+        is for English, the language of the tags.
     threshold : float
         Minimum cosine similarity (0.0–1.0) to include a pair. 0.75 is a
         starting point; tune based on what shows up.
@@ -411,7 +350,6 @@ def compute_tag_similarities(
     if not all_unique:
         return pd.DataFrame(columns=["field", "tag_a", "tag_b", "similarity"])
 
-    import numpy as np
     embeddings = model.encode(
         all_unique, convert_to_numpy=True, normalize_embeddings=True
     )
@@ -452,14 +390,7 @@ def build_semantic_edge_table(
     """
     from itertools import combinations
 
-    # Build a lookup: (field, tag) -> list of (other_tag, sim)
-    lookup: dict[tuple[str, str], list[tuple[str, float]]] = {}
-    for _, row in sim_pairs.iterrows():
-        key_a = (row["field"], row["tag_a"])
-        key_b = (row["field"], row["tag_b"])
-        lookup.setdefault(key_a, []).append((row["tag_b"], row["similarity"]))
-        lookup.setdefault(key_b, []).append((row["tag_a"], row["similarity"]))
-
+    lookup = build_semantic_lookup(sim_pairs)
     rows = []
     for (_, a), (_, b) in combinations(df.iterrows(), 2):
         if cross_article_only and a["article_id"] == b["article_id"]:
@@ -551,7 +482,8 @@ def filter_candidates(
 
     # Fallback: if the filter is too strict, don't leave the caller empty-handed
     if len(survivors) == 0:
-        warnings.warn("Filter left no candidates; falling back on the full corpus.")
+        warnings.warn("Filter left no candidates; falling back on the full corpus.",
+                      stacklevel=2)
         return df
 
     return survivors

@@ -41,16 +41,15 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.data.atom_table import (  # noqa: E402
     build_atom_table, build_edge_table, build_semantic_lookup, classify_atom,
     compute_tag_weights, compute_tag_similarities, drop_synthetic,
-    unique_tags_by_field, LIST_FIELDS,
+    unique_tags_by_field, DEFAULT_SEMANTIC_MODEL, LIST_FIELDS,
 )
-from src.data.hierarchy import (  # noqa: E402
-    add_taxonomy_columns, build_reference_edges, parse_article_id,
-)
+from src.data.hierarchy import build_reference_edges, parse_article_id  # noqa: E402
 from src.data.query import (  # noqa: E402
     embed_vocabulary, extend_semantic_lookup, rank_articles_for_query_atoms,
     text_to_query_atoms,
 )
 from src.data.reasoning import chained_reasoning  # noqa: E402
+from src.paths import ANNOTATIONS  # noqa: E402
 from src.theme import theme_picker, use_theme  # noqa: E402
 
 
@@ -136,31 +135,26 @@ st.markdown(
 def load_pipeline() -> dict:
     """One-time pipeline load. Rebuilds only if the underlying files change."""
     # Real articles only: the synthetic Lunar corpus is a test fixture.
-    df = drop_synthetic(build_atom_table(PROJECT_ROOT / "data" / "annotations"))
-    df_tax = add_taxonomy_columns(df)
+    df = drop_synthetic(build_atom_table(ANNOTATIONS))
     weights_idf = compute_tag_weights(df, method="idf")
     edges_weighted = build_edge_table(df, weights=weights_idf)
-    ref_edges = build_reference_edges(df_tax)
+    ref_edges = build_reference_edges(df)
 
     # Semantic similarity is the slowest step: the first run downloads ~420 MB
     # and takes ~30 seconds. Subsequent runs are instant thanks to caching.
     from sentence_transformers import SentenceTransformer
     # EMBEDDING_MODEL lets a memory-constrained host swap in a smaller model
     # (e.g. sentence-transformers/all-MiniLM-L6-v2) without code changes.
-    model = SentenceTransformer(
-        _secret("EMBEDDING_MODEL") or "sentence-transformers/all-mpnet-base-v2"
-    )
+    model = SentenceTransformer(_secret("EMBEDDING_MODEL") or DEFAULT_SEMANTIC_MODEL)
     sim_pairs = compute_tag_similarities(df, threshold=0.55, model=model)
 
     tags_by_field = unique_tags_by_field(df)
     return {
         "df": df,
-        "df_tax": df_tax,
         "model": model,
         "vocab_embeddings": embed_vocabulary(tags_by_field, model),
         "weights_idf": weights_idf,
         "edges_weighted": edges_weighted,
-        "sim_pairs": sim_pairs,
         "sem_lookup": build_semantic_lookup(sim_pairs),
         "ref_edges": ref_edges,
         "tags_by_field": tags_by_field,
@@ -670,6 +664,42 @@ def render_score_chart(top: pd.DataFrame, score_col: str, texts: pd.Series,
     st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
 
 
+def _surfaced_links(result: dict, pipe: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The reference edges and shared-tag edges among the atoms the walk reached."""
+    surfaced = {c["atom_id"] for c in result["chain"]}
+    ref, tags = pipe["ref_edges"], pipe["edges_weighted"]
+    if len(ref):
+        ref = ref[ref["source"].isin(surfaced) & ref["target"].isin(result["articles_touched"])]
+    if len(tags):
+        tags = tags[tags["atom_a"].isin(surfaced) & tags["atom_b"].isin(surfaced)]
+    return ref, tags
+
+
+def _article_links(result: dict, pipe: dict) -> tuple[dict[tuple[str, str], list[str]],
+                                                      dict[tuple[str, str], float]]:
+    """The same links between articles instead of atoms.
+
+    Returns ``{(citing, cited): [reference texts]}`` and ``{(article, article):
+    summed strength}`` for shared concepts. Both can hold links within one
+    article, and a pair can be in both.
+    """
+    ref, tags = _surfaced_links(result, pipe)
+    ref_pairs: dict[tuple[str, str], list[str]] = {}
+    for r in ref.itertuples():
+        ref_pairs.setdefault((r.source.split("(")[0], r.target), []).append(r.ref_text)
+    tag_pairs: dict[tuple[str, str], float] = {}
+    for r in tags.itertuples():
+        key = tuple(sorted([r.article_a, r.article_b]))
+        tag_pairs[key] = tag_pairs.get(key, 0.0) + float(r.weighted_strength)
+    return ref_pairs, tag_pairs
+
+
+def _shared_only(pair: tuple[str, str], ref_pairs: dict) -> bool:
+    """True for two different articles that no reference links: drawn as a dotted line."""
+    u, v = pair
+    return u != v and (u, v) not in ref_pairs and (v, u) not in ref_pairs
+
+
 def render_graph(result: dict, ranking: pd.DataFrame, score_col: str, pipe: dict) -> None:
     import networkx as nx
     import plotly.graph_objects as go
@@ -688,24 +718,11 @@ def render_graph(result: dict, ranking: pd.DataFrame, score_col: str, pipe: dict
         return
 
     anchors = set(result["primary_matches"]["article_id"])
-    surfaced = {c["atom_id"] for c in result["chain"]}
     scores = dict(zip(ranking["article_id"], ranking[score_col]))
     texts = pipe["df"].set_index("atom_id")["text"]
     best_atom = {c["article_id"]: c["atom_id"] for c in reversed(result["chain"])}
 
-    ref_pairs: dict[tuple[str, str], list[str]] = {}
-    ref = pipe["ref_edges"]
-    if len(ref):
-        for r in ref[ref["source"].isin(surfaced) & ref["target"].isin(articles)].itertuples():
-            ref_pairs.setdefault((r.source.split("(")[0], r.target), []).append(r.ref_text)
-
-    tag_pairs: dict[tuple[str, str], float] = {}
-    tags = pipe["edges_weighted"]
-    if len(tags):
-        sub = tags[tags["atom_a"].isin(surfaced) & tags["atom_b"].isin(surfaced)]
-        for r in sub.itertuples():
-            key = tuple(sorted([r.article_a, r.article_b]))
-            tag_pairs[key] = tag_pairs.get(key, 0.0) + float(r.weighted_strength)
+    ref_pairs, tag_pairs = _article_links(result, pipe)
 
     G = nx.Graph()
     G.add_nodes_from(articles)
@@ -721,7 +738,7 @@ def render_graph(result: dict, ranking: pd.DataFrame, score_col: str, pipe: dict
     if tag_pairs:
         top_strength = max(tag_pairs.values())
         for (u, v), s in tag_pairs.items():
-            if u == v or (u, v) in ref_pairs or (v, u) in ref_pairs:
+            if not _shared_only((u, v), ref_pairs):
                 continue
             (x0, y0), (x1, y1) = pos[u], pos[v]
             traces.append(go.Scatter(
@@ -781,8 +798,7 @@ def render_graph(result: dict, ranking: pd.DataFrame, score_col: str, pipe: dict
     st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
 
 
-def render_subgraph_plot(result: dict, ref_edges: pd.DataFrame,
-                         edges_weighted: pd.DataFrame) -> None:
+def render_subgraph_plot(result: dict, pipe: dict) -> None:
     import plotly.graph_objects as go
     import networkx as nx
 
@@ -798,39 +814,14 @@ def render_subgraph_plot(result: dict, ref_edges: pd.DataFrame,
     for a in articles:
         G.add_node(a, is_anchor=(a in anchor_articles))
 
-    # Reference edges: aggregate atom-to-article citations into article-to-article
-    ref_pairs: dict[tuple[str, str], list[str]] = {}
-    if len(ref_edges):
-        atom_ids_surfaced = {c["atom_id"] for c in result["chain"]}
-        rs = ref_edges[
-            ref_edges["source"].isin(atom_ids_surfaced) &
-            ref_edges["target"].isin(articles)
-        ]
-        for _, r in rs.iterrows():
-            src_article = r["source"].split("(")[0]
-            key = (src_article, r["target"])
-            ref_pairs.setdefault(key, []).append(r["ref_text"])
-
-    # Shared-tag edges: aggregate atom-pairs into article-pairs, sum strength
-    tag_pairs: dict[tuple[str, str], float] = {}
-    if len(edges_weighted):
-        atom_ids_surfaced = {c["atom_id"] for c in result["chain"]}
-        ts = edges_weighted[
-            edges_weighted["atom_a"].isin(atom_ids_surfaced) &
-            edges_weighted["atom_b"].isin(atom_ids_surfaced)
-        ]
-        for _, r in ts.iterrows():
-            key = tuple(sorted([r["article_a"], r["article_b"]]))
-            tag_pairs[key] = tag_pairs.get(key, 0.0) + float(r["weighted_strength"])
+    ref_pairs, tag_pairs = _article_links(result, pipe)
 
     # Layout
     for (u, v) in ref_pairs:
         if u in G and v in G:
             G.add_edge(u, v, kind="reference")
     for (u, v) in tag_pairs:
-        if u == v or (u, v) in ref_pairs or (v, u) in ref_pairs:
-            continue
-        if u in G and v in G:
+        if u in G and v in G and _shared_only((u, v), ref_pairs):
             G.add_edge(u, v, kind="shared")
 
     if G.number_of_edges() == 0:
@@ -934,22 +925,18 @@ def render_chain(result: dict) -> None:
 
 
 def render_tables(result: dict, pipe: dict) -> None:
-    articles = result["articles_touched"]
-    surfaced = {c["atom_id"] for c in result["chain"]}
-    ref, tags = pipe["ref_edges"], pipe["edges_weighted"]
+    ref, tags = _surfaced_links(result, pipe)
     with st.expander("Raw evidence tables"):
         tab_ref, tab_tag = st.tabs(["Reference edges", "Shared-tag edges"])
         with tab_ref:
-            sub = ref[ref["source"].isin(surfaced) & ref["target"].isin(articles)] if len(ref) else ref
-            if len(sub):
-                st.dataframe(sub[["source", "target", "ref_text"]], width="stretch", hide_index=True)
+            if len(ref):
+                st.dataframe(ref[["source", "target", "ref_text"]], width="stretch", hide_index=True)
             else:
                 st.caption("No explicit references among the surfaced atoms.")
         with tab_tag:
-            sub = tags[tags["atom_a"].isin(surfaced) & tags["atom_b"].isin(surfaced)] if len(tags) else tags
-            if len(sub):
+            if len(tags):
                 st.dataframe(
-                    sub[["atom_a", "atom_b", "field", "shared", "weighted_strength"]]
+                    tags[["atom_a", "atom_b", "field", "shared", "weighted_strength"]]
                     .sort_values("weighted_strength", ascending=False),
                     width="stretch", hide_index=True,
                 )
@@ -1030,7 +1017,7 @@ def main() -> None:
     with st.spinner("Walking the graph…"):
         result = chained_reasoning(
             query, df, pipe["ref_edges"], pipe["edges_weighted"],
-            weights=pipe["weights_idf"], sim_pairs=pipe["sim_pairs"],
+            weights=pipe["weights_idf"],
             alpha=params["alpha"], top_k=params["top_k"], max_hops=params["max_hops"],
             min_edge_strength=params["min_edge_strength"], max_expansions_per_atom=4,
             sem_lookup=pipe["sem_lookup"],
@@ -1040,7 +1027,7 @@ def main() -> None:
             f"The original layout. {MARK.capitalize()}: starting articles. Grey: reached via the graph. "
             f"{SECOND.capitalize()} lines: explicit references. Dotted: shared concepts.",
             info=INFO["graph_network"], level="subsection")
-    render_subgraph_plot(result, pipe["ref_edges"], pipe["edges_weighted"])
+    render_subgraph_plot(result, pipe)
     render_chain(result)
     render_tables(result, pipe)
 

@@ -31,11 +31,10 @@ import random
 import sys
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-CITATIONS = PROJECT_ROOT / "data" / "processed" / "caselaw_citations.csv"
-SPLIT = PROJECT_ROOT / "data" / "processed" / "study_a" / "split.csv"
-SAMPLE = PROJECT_ROOT / "data" / "validation" / "handcheck_sample.csv"
+from src.data.study_a import load_split, wgbo_judgments  # noqa: E402
+from src.paths import HANDCHECK_SAMPLE, PROJECT_ROOT  # noqa: E402
 
 SEED = 20261021
 
@@ -46,30 +45,27 @@ def main() -> None:
     p.add_argument("--n-dropped", type=int, default=15, help="judgments the build dropped")
     p.add_argument("--force", action="store_true", help="overwrite an existing sample")
     args = p.parse_args()
-    if SAMPLE.exists() and not args.force:
-        sys.exit(f"{SAMPLE.relative_to(PROJECT_ROOT)} exists; the sample is fixed. "
+    if HANDCHECK_SAMPLE.exists() and not args.force:
+        sys.exit(f"{HANDCHECK_SAMPLE.relative_to(PROJECT_ROOT)} exists; the sample is fixed. "
                  "Use --force only if no one has started checking.")
 
-    with CITATIONS.open(encoding="utf-8") as f:
-        eclis = sorted(r["ecli"] for r in csv.DictReader(f)
-                       if r["set"] == "candidate" and int(r["n_wgbo_articles"]) > 0)
-    with SPLIT.open(encoding="utf-8") as f:
-        split = {r["ecli"]: r["split"] for r in csv.DictReader(f)}
+    eclis = sorted(wgbo_judgments()["ecli"])
+    split = load_split()
     dev = [e for e in eclis if split.get(e) == "dev"]
     dropped = [e for e in eclis if e not in split]
 
     rng = random.Random(SEED)
     sample = rng.sample(dev, args.n_dev) + rng.sample(dropped, args.n_dropped)
     rng.shuffle(sample)  # mixed order, so neither group is checked all in one block
-    SAMPLE.parent.mkdir(parents=True, exist_ok=True)
-    with SAMPLE.open("w", encoding="utf-8", newline="") as f:
+    HANDCHECK_SAMPLE.parent.mkdir(parents=True, exist_ok=True)
+    with HANDCHECK_SAMPLE.open("w", encoding="utf-8", newline="") as f:
         w = csv.writer(f)
         w.writerow(["order", "ecli", "in_dataset"])
         for i, ecli in enumerate(sample, 1):
             w.writerow([i, ecli, int(ecli in split)])
 
     print(f"{args.n_dev} of {len(dev)} dev judgments + {args.n_dropped} of {len(dropped)} "
-          f"dropped by the build -> {SAMPLE.relative_to(PROJECT_ROOT)}")
+          f"dropped by the build -> {HANDCHECK_SAMPLE.relative_to(PROJECT_ROOT)}")
 
 
 if __name__ == "__main__":

@@ -15,8 +15,6 @@ retrieval — every step names its edge.
 
 from __future__ import annotations
 
-from typing import Any
-
 import pandas as pd
 
 from src.data.atom_table import classify_atom
@@ -256,7 +254,7 @@ def explain_chain(result: dict, max_text_len: int = 110) -> str:
         if not hop_items:
             continue
         if hop == 0:
-            lines.append(f"Anchor matches (hop 0, classifier):")
+            lines.append("Anchor matches (hop 0, classifier):")
         else:
             lines.append(f"Hop {hop} — graph expansion:")
         for c in hop_items:
