@@ -100,8 +100,8 @@ st.html(
     .sr-only {{ position: absolute; width: 1px; height: 1px; overflow: hidden;
                 clip-path: inset(50%); white-space: nowrap; }}
 
-    .brand {{ font-family: "Source Serif", Georgia, serif; font-size: 1.15rem; font-weight: 600; }}
-    .brand .icon {{ color: {THEME.accent}; font-size: 1.4rem; margin-right: 0.2rem; }}
+    .st-key-brand p {{ font-family: "Source Serif", Georgia, serif; font-size: 1.15rem; font-weight: 600; }}
+    .st-key-brand [data-testid="stIconMaterial"] {{ color: {THEME.accent}; font-size: 1.4rem; }}
     .lead {{ text-align: center; color: {THEME.muted}; font-size: 1.1rem; line-height: 1.5;
              max-width: 40rem; margin: 0 auto 0.8rem; }}
     .note {{ color: {THEME.muted}; font-size: 0.875rem; line-height: 1.5; margin: 0; }}
@@ -546,11 +546,11 @@ def section(title: str, subtitle: str = "", info: str | None = None, small: bool
 
 
 def render_top_bar() -> None:
-    """The name, and on the right the buttons that are useful on every page."""
+    """The name, which leads back to the start page, and on the right the other buttons."""
     with st.container(horizontal=True, vertical_alignment="center",
                       horizontal_alignment="distribute", key="top_bar"):
-        st.html('<div class="brand"><span class="icon" aria-hidden="true">balance</span> '
-                "Statute Navigator</div>", width="content")
+        st.button("Statute Navigator", icon=":material/balance:", type="tertiary", key="brand",
+                  help="Back to the start page", on_click=_new_search)
         with st.container(horizontal=True, vertical_alignment="center", width="content"):
             if "submitted" in st.session_state:
                 st.button("New search", icon=":material/add:", type="tertiary", on_click=_new_search)
