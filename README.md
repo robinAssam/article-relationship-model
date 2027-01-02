@@ -59,9 +59,31 @@ started and which link brought each article in:
 
 ![Network view: the starting article and the articles reached from it](docs/screenshots/app_graph.png)
 
-![Reasoning trail: the starting atoms of the walk](docs/screenshots/app_trail.png)
+![Reasoning trail: the starting atoms of the walk and the atoms linked to them](docs/screenshots/app_trail.png)
 
 More detail: [docs/methodology](docs/methodology/README.md).
+
+
+## The app
+
+The Statute Navigator is a web page around this search. The start page shows
+with one real example how a question becomes a list of articles:
+
+![Start page: a search box, example questions and an illustration of how a search works](docs/screenshots/app_start.png)
+
+- **Search** by typing a question in Dutch or English, by picking an example,
+  or with **Search by label**, which needs no AI model.
+- **Articles** lists the best matches, in English or Dutch, each with the
+  reason for its score and a link to the official text on wetten.overheid.nl.
+- **Connections** draws the links between the articles, around one article or
+  as the whole network.
+- **Reasoning trail** shows every step of the graph walk.
+- **Settings**, under the search box, change how many results are shown, how
+  labels are compared and how far the graph walk goes.
+- **History**, behind the clock icon, holds the last five searches of a visit.
+  The name at the top leads back to the start page.
+- There are five colour themes, four of them dark. The app also works on a
+  phone and with only a keyboard.
 
 
 ## The corpus
