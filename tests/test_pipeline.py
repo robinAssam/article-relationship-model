@@ -124,6 +124,18 @@ class SyntheticPipelineTest(unittest.TestCase):
         self.assertTrue({c["article_id"] for c in chain} <= set(result["articles_touched"]))
         self.assertIn("Articles surfaced", explain_chain(result))
 
+    def test_the_walk_starts_from_the_best_match(self):
+        query = self.df.iloc[0].to_dict()
+        query["atom_id"] = "Q_test"
+        result = chained_reasoning(
+            query, self.df, None, self.edges, weights=self.weights,
+            top_k=5, max_hops=1, min_edge_strength=0.0, max_expansions_per_atom=1,
+        )
+        anchors = result["primary_matches"]["atom_id"].tolist()
+        sources = [anchors.index(c["via"].split(" with ")[-1]) for c in result["chain"] if c["hop"]]
+        self.assertGreater(len(sources), 2)
+        self.assertEqual(sources, sorted(sources))
+
 
 class ScoringTest(unittest.TestCase):
     """Normalised scoring and article-level ranking."""
