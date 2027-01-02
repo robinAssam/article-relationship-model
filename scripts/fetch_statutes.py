@@ -31,7 +31,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.data.statutes import parse_bwb  # noqa: E402
+from src.data.statutes import BWB_IDS, parse_bwb  # noqa: E402
 from src.paths import (  # noqa: E402
     ANNOTATIONS, PROCESSED, RAW_STATUTES, STATUTE_REFERENCES, STATUTES, TABLES,
 )
@@ -40,10 +40,10 @@ REPO = "https://repository.officiele-overheidspublicaties.nl/bwb"
 
 # Which statutes, and which parts of them, make up the corpus
 SOURCES = {
-    "BWBR0005290": {  # Burgerlijk Wetboek Boek 7
+    BWB_IDS[7]: {
         "prefixes": ["/Boek7/Titeldeel7/Afdeling5"],        # WGBO, 7:446-468
     },
-    "BWBR0005289": {  # Burgerlijk Wetboek Boek 6
+    BWB_IDS[6]: {
         "prefixes": [
             "/Boek6/Titeldeel1/Afdeling9",    # non-performance, 6:74-94
             "/Boek6/Titeldeel1/Afdeling10",   # statutory damages, 6:95-110

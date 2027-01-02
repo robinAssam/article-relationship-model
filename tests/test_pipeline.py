@@ -340,6 +340,12 @@ class StatuteParsingTest(unittest.TestCase):
         self.assertEqual((ref["source_lid"], ref["target_article"], ref["target_lid"]), ("3", "7:455", "2"))
         self.assertEqual(ref["ref_text"], "artikel 455")
 
+    def test_official_url_points_to_the_article_in_its_own_book(self):
+        from src.data.statutes import official_url
+        self.assertEqual(official_url("7:448"),
+                         "https://wetten.overheid.nl/jci1.3:c:BWBR0005290&artikel=448")
+        self.assertIn("BWBR0005289&artikel=170", official_url("6:170"))
+
 
 _JUDGMENT_XML = """<?xml version="1.0" encoding="utf-8"?>
 <open-rechtspraak>
