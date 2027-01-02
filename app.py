@@ -6,8 +6,8 @@ Run with (from the repo root):
 
 A search page: describe a legal problem in plain Dutch or English, and the
 app decomposes it into atoms (LLM), ranks the statutory articles, walks the
-atom graph from the best matches, and shows the evidence. The sidebar has the
-recent searches, the scoring parameters and the search by label.
+atom graph from the best matches, and shows the evidence. The search by label
+and the scoring parameters are under the search box, the history in the sidebar.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pandas as pd
 import streamlit as st
+from streamlit.delta_generator import DeltaGenerator
 
 
 # Find the project root, so the app runs from any working directory
@@ -53,6 +54,7 @@ from src.data.query import (  # noqa: E402
 )
 from src.data.reasoning import chained_reasoning  # noqa: E402
 from src.data.statutes import official_url  # noqa: E402
+from src.illustration import how_it_works  # noqa: E402
 from src.paths import ANNOTATIONS  # noqa: E402
 from src.theme import theme_picker, use_theme  # noqa: E402
 
@@ -61,6 +63,7 @@ st.set_page_config(
     page_title="Statute Navigator",
     page_icon=":material/balance:",
     layout="wide",
+    initial_sidebar_state="collapsed",  # only the history: empty at first
 )
 
 # mark: the query's direct matches. second: explicit references between articles.
@@ -83,8 +86,8 @@ st.html(
     /* Keyboard focus, and edges of controls that stand out 3:1 from what is around them */
     :is(a, button, summary, input, textarea, [role=tab], [role=slider]):focus-visible {{
         outline: 2px solid {THEME.accent} !important; outline-offset: 2px; }}
-    /* The search box shows it on its own edge */
-    .st-key-q_input textarea:focus-visible {{ outline: none !important; }}
+    /* The search box and the label pickers show it on their own edge */
+    :is(.st-key-q_input textarea, [data-baseweb="select"] input):focus-visible {{ outline: none !important; }}
     .st-key-q_input [data-testid="stChatInput"]:focus-within > div {{
         border-color: {THEME.accent} !important; box-shadow: 0 0 0 1px {THEME.accent}; }}
     .st-key-q_input [data-testid="stChatInput"] > div,
@@ -111,15 +114,13 @@ st.html(
     :is(.st-key-examples, .st-key-presets) button {{
         border-radius: 999px; padding: 0.2rem 1rem; background: {THEME.panel}; }}
     :is(.st-key-examples, .st-key-presets) button:hover {{ background: {THEME.soft}; }}
+    /* The sidebar holds the history: a clock instead of Streamlit's arrows */
+    [data-testid="stSidebarCollapseButton"] {{ visibility: visible; }}
+    :is([data-testid="stSidebarCollapseButton"], [data-testid="stExpandSidebarButton"])
+        [data-testid="stIconMaterial"] {{ font-size: 0; color: {THEME.muted}; }}
+    :is([data-testid="stSidebarCollapseButton"], [data-testid="stExpandSidebarButton"])
+        [data-testid="stIconMaterial"]::before {{ content: "history"; font-size: 1.5rem; }}
     .st-key-recent button, .st-key-recent button > div {{ justify-content: flex-start; width: 100%; }}
-
-    ol.steps {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1rem;
-              list-style: none; margin: 2rem 0 0 !important; padding: 0 !important; }}
-    ol.steps li {{ margin: 0; padding: 1.1rem 1.2rem; background: {THEME.panel};
-                 border: 1px solid {THEME.line}; border-radius: 0.7rem; }}
-    .steps .icon {{ font-size: 1.6rem; color: {THEME.accent}; }}
-    .steps h2 {{ font-size: 1.1rem; font-weight: 600; margin: 0; padding: 0.4rem 0 0.2rem; }}
-    .steps p {{ margin: 0; color: {THEME.muted}; font-size: 0.95rem; line-height: 1.5; }}
 
     div[class*="st-key-card_"] {{ background: {THEME.panel}; border: 1px solid {THEME.line};
                                   border-radius: 0.7rem; padding: 1.1rem 1.3rem;
@@ -159,7 +160,7 @@ st.html(
     /* Short, and only when something appears: no movement for who asked for none */
     @keyframes rise {{ from {{ opacity: 0; transform: translateY(6px); }} }}
     @keyframes grow {{ from {{ transform: scaleX(0); }} }}
-    div[class*="st-key-card_"], .steps li {{ animation: rise 220ms ease-out; }}
+    div[class*="st-key-card_"] {{ animation: rise 220ms ease-out; }}
     .scorebar > span {{ animation: grow 400ms ease-out; }}
     @media (prefers-reduced-motion: reduce) {{
         *, *::before, *::after {{ animation: none !important; transition: none !important; }}
@@ -357,12 +358,9 @@ def _reset_settings() -> None:
     st.session_state.update(SETTINGS)
 
 
-def render_sidebar(df: pd.DataFrame, tags_by_field: dict[str, list[str]]) -> dict:
-    for name, value in SETTINGS.items():
-        st.session_state.setdefault(name, value)
-
+def render_history() -> None:
     with st.sidebar:
-        st.subheader("Recent searches", anchor=False)
+        st.subheader("History", anchor=False)
         recent = st.session_state.get("recent", [])
         if not recent:
             st.html('<p class="note">Your searches in this visit appear here. '
@@ -374,41 +372,43 @@ def render_sidebar(df: pd.DataFrame, tags_by_field: dict[str, list[str]]) -> dic
                           icon=f":material/{icon}:", help=search["title"], width="stretch",
                           on_click=_submit, args=(search,))
 
-        with st.expander("Search settings", icon=":material/tune:"):
-            st.slider("Results shown", 3, 10, key="n_results")
-            st.slider(
-                "Weight of exact labels", 0.0, 1.0, step=0.05, key="alpha",
-                help="Higher: the same label counts more. Lower: a label with a similar meaning "
-                     "counts more. At 0.5 an exact match and a perfect similar match count equally.",
-            )
-            st.slider("Starting points for the graph", 1, 5, key="top_k")
-            st.slider("Steps through the graph", 1, 2, key="max_hops")
-            st.slider(
-                "Minimum shared-label strength", 0.5, 5.0, step=0.5, key="min_edge_strength",
-                help="How strongly two statements must share labels before the link is followed.",
-            )
-            st.button("Back to the standard settings", icon=":material/restart_alt:",
-                      type="tertiary", on_click=_reset_settings,
-                      disabled=all(st.session_state[k] == v for k, v in SETTINGS.items()))
 
-        with st.expander("Search by label", icon=":material/sell:"):
-            st.html('<p class="note">Pick labels from the law text yourself. '
-                    "No AI model reads your question.</p>")
-            query = _query_template()
-            for field in ["actors", "acts", "legal_relations", "residual", "temporal",
-                          "geographical_domain", "explicit_references", "hierarchies"]:
-                query[field] = st.multiselect(
-                    FIELD_NAMES[field], sorted(tags_by_field.get(field, [])), key=f"tag_{field}",
-                )
-            picked = [t for f in LIST_FIELDS for t in query[f]]
-            st.button(
-                "Search these labels", icon=":material/search:", width="stretch",
-                on_click=_submit_labels, args=(", ".join(picked), query), disabled=not picked,
-            )
+def render_search_options(tags_by_field: dict[str, list[str]]) -> dict:
+    """The two other ways to steer a search, as buttons under the search box."""
+    for name, value in SETTINGS.items():
+        st.session_state.setdefault(name, value)
 
-        st.html(f'<p class="note">Searches {df["article_id"].nunique()} articles of Books 6 and 7 BW, '
-                f"split into {len(df)} statements. The statements were drafted by an AI model and "
-                "still need a check by hand.</p>")
+    with st.popover("Search by label", icon=":material/sell:", type="tertiary"):
+        st.html('<p class="note">Pick labels from the law text yourself. '
+                "No AI model reads your question.</p>")
+        query = _query_template()
+        for field in ["actors", "acts", "legal_relations", "residual", "temporal",
+                      "geographical_domain", "explicit_references", "hierarchies"]:
+            query[field] = st.multiselect(
+                FIELD_NAMES[field], sorted(tags_by_field.get(field, [])), key=f"tag_{field}",
+            )
+        picked = [t for f in LIST_FIELDS for t in query[f]]
+        st.button(
+            "Search these labels", icon=":material/search:", width="stretch",
+            on_click=_submit_labels, args=(", ".join(picked), query), disabled=not picked,
+        )
+
+    with st.popover("Settings", icon=":material/tune:", type="tertiary"):
+        st.slider("Results shown", 3, 10, key="n_results")
+        st.slider(
+            "Weight of exact labels", 0.0, 1.0, step=0.05, key="alpha",
+            help="Higher: the same label counts more. Lower: a label with a similar meaning "
+                 "counts more. At 0.5 an exact match and a perfect similar match count equally.",
+        )
+        st.slider("Starting points for the graph", 1, 5, key="top_k")
+        st.slider("Steps through the graph", 1, 2, key="max_hops")
+        st.slider(
+            "Minimum shared-label strength", 0.5, 5.0, step=0.5, key="min_edge_strength",
+            help="How strongly two statements must share labels before the link is followed.",
+        )
+        st.button("Back to the standard settings", icon=":material/restart_alt:",
+                  type="tertiary", on_click=_reset_settings,
+                  disabled=all(st.session_state[k] == v for k, v in SETTINGS.items()))
     return {name: st.session_state[name] for name in SETTINGS}
 
 
@@ -529,7 +529,7 @@ INFO = {
         "The number next to a shared-concept link is its **strength**, not a 0-1 "
         "score. Each shared concept adds points, and rarer concepts add more, so "
         "higher means more and more specific overlap. Links weaker than the "
-        "*Minimum shared-label strength* setting in the sidebar are not followed."
+        "*Minimum shared-label strength* under **Settings** are not followed."
     ),
 }
 
@@ -557,21 +557,23 @@ def render_top_bar() -> None:
             theme_picker(THEME)
 
 
-def render_search_box() -> None:
+def render_search_box(align: str = "left") -> DeltaGenerator:
+    """The search box. Returns the place under it for ``render_search_options``."""
     # Grows with the text; Enter searches, Shift+Enter adds a line. Outside a container
     # Streamlit would pin it to the bottom of the window and scroll there.
-    with st.container():
+    with st.container(gap="xsmall"):
         st.chat_input("Describe your legal problem in English or Dutch", key="q_input",
                       on_submit=_on_search)
+        return st.container(horizontal=True, horizontal_alignment=align)
 
 
-def render_start_page() -> None:
+def render_start_page() -> DeltaGenerator:
     st.title("Find the Dutch law behind your question", anchor=False, text_alignment="center")
     st.html('<p class="lead">Describe what happened. You get the articles of the Civil Code '
             "that match, and the reason for each one.</p>")
     _, mid, _ = st.columns([1, 8, 1])
     with mid:
-        render_search_box()
+        options = render_search_box(align="center")
         st.html('<p class="note" style="text-align:center">An AI model (Claude, by Anthropic) reads '
                 "your question, so leave out names. This is a research prototype, not legal advice.</p>")
     st.html('<div class="try-label">Try an example question</div>')
@@ -584,15 +586,8 @@ def render_start_page() -> None:
         for label in PRESETS:
             st.button(label, key=f"pre_{label}", icon=":material/sell:",
                       on_click=_use_preset, args=(label,))
-    st.html("""
-        <ol class="steps">
-          <li><span class="icon" aria-hidden="true">call_split</span><h2>Your question is split up</h2>
-            <p>Into small parts that each say one legal thing, with labels for who, what and when.</p></li>
-          <li><span class="icon" aria-hidden="true">join_inner</span><h2>The labels are compared</h2>
-            <p>The law is labelled the same way. Shared labels raise the score, and rare ones count most.</p></li>
-          <li><span class="icon" aria-hidden="true">hub</span><h2>Links lead to more articles</h2>
-            <p>From the best matches, references and shared concepts point to related articles.</p></li>
-        </ol>""")
+    st.html(how_it_works(THEME))
+    return options
 
 
 def render_decomposition(atoms: list[dict]) -> None:
@@ -821,7 +816,7 @@ def render_connections(result: dict, ranking: pd.DataFrame, score_col: str, pipe
             info=INFO["graph_focused" if layout == "Focused" else "graph_network"])
     if len(result["articles_touched"]) < 2:
         st.info("Only one article was reached, so there is nothing to connect. Lower the minimum "
-                "shared-label strength under **Search settings** to follow weaker links.",
+                "shared-label strength under **Settings** to follow weaker links.",
                 icon=":material/hub:")
         return
     st.segmented_control("Graph layout", ["Focused", "Network"], default="Focused", required=True,
@@ -1083,14 +1078,19 @@ def main() -> None:
                     f"// {st.session_state['n_searches']}</script>", unsafe_allow_javascript=True)
             if submitted["kind"] == "question":  # shown in the box, so only announced here
                 st.html('<h1 class="sr-only">Search results</h1>')
-        render_search_box()
+        options = render_search_box()
     else:
-        render_start_page()
+        options = render_start_page()
+    render_history()
     # After the page itself, so that is there while the model still loads
     pipe = load_pipeline()
     df = pipe["df"]
-    params = render_sidebar(df, pipe["tags_by_field"])
+    with options:
+        params = render_search_options(pipe["tags_by_field"])
     if not submitted:
+        st.html(f'<p class="note" style="text-align:center">Searches {df["article_id"].nunique()} articles '
+                f"of Books 6 and 7 of the Civil Code, split into {len(df)} statements. The statements were "
+                "drafted by an AI model and still need a check by hand.</p>")
         return
 
     query_atoms: list[dict] | None = None
@@ -1101,7 +1101,7 @@ def main() -> None:
                 "No Anthropic API key found. Put it in `.streamlit/secrets.toml` as "
                 '`ANTHROPIC_API_KEY = "sk-ant-..."` and restart the app, or set the '
                 "ANTHROPIC_API_KEY environment variable in the terminal that runs "
-                "Streamlit. **Search by label** in the sidebar works without a key."
+                "Streamlit. **Search by label**, under the search box, works without a key."
             )
             return
         try:
@@ -1110,7 +1110,7 @@ def main() -> None:
         except Exception as e:  # missing key, network, refusal: show, don't crash
             st.error(
                 "The AI model could not read your question. Press Enter in the box to try again, "
-                "or use **Search by label** in the sidebar, which works without it."
+                "or use **Search by label** under it, which works without the model."
             )
             with st.expander("Technical details", type="compact"):
                 st.code(f"{type(e).__name__}: {e}", language=None, wrap_lines=True)
@@ -1144,7 +1144,7 @@ def main() -> None:
         st.html(f'<h1 class="query-title">{_esc(submitted["title"])}</h1><div>{_chips(query)}</div>')
     if not (ranking[score_col] > 0).any():
         st.info("No article shares a label with your search. Describe who did what and what went "
-                "wrong, or pick labels under **Search by label** in the sidebar.",
+                "wrong, or pick labels yourself with **Search by label**.",
                 icon=":material/search_off:")
         return
 
