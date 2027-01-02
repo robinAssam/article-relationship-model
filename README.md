@@ -225,7 +225,7 @@ annotations are in English while the law and case law are Dutch.
     data/                       Annotations, processed law text and citations
     outputs/                    Result tables and figures
     notebooks/                  Exploration and experiments
-    tests/test_pipeline.py      51 tests
+    tests/test_pipeline.py      52 tests
     tests/test_theme.py         6 tests for the colour themes
     tests/test_illustration.py  2 tests: the picture shows real labels and links
 

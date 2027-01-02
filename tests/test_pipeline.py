@@ -171,6 +171,19 @@ class ScoringTest(unittest.TestCase):
         self.assertEqual(out["predicted_article"], ranking.iloc[0]["article_id"])
         self.assertTrue(ranking["article_score"].is_monotonic_decreasing)
 
+    def test_matches_are_listed_in_the_order_of_the_question(self):
+        labels = [f"label {i}" for i in range(6)]
+        empty = {field: [] for field in LIST_FIELDS}
+        query = {**empty, "atom_id": "Q", "residual": labels}
+        df = pd.DataFrame([
+            {**empty, "atom_id": "same", "article_id": "1", "residual": labels[::-1]},
+            {**empty, "atom_id": "similar", "article_id": "2", "residual": ["own"]},
+        ])
+        lookup = {("residual", label): [("own", 0.9)] for label in labels}
+        rows = classify_atom(query, df, sem_lookup=lookup)["scores_by_atom"].set_index("atom_id")
+        self.assertEqual([m[1] for m in rows.at["same", "exact_matches"]], labels)
+        self.assertEqual([m[1] for m in rows.at["similar", "semantic_matches"]], labels)
+
     def test_unknown_mode_rejected(self):
         with self.assertRaises(ValueError):
             classify_atom(self._query_copy(), self.df, normalize="bogus")
