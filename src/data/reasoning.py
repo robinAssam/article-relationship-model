@@ -90,7 +90,9 @@ def chained_reasoning(
         })
 
     # Hops 1..max_hops: expand via graph edges
-    frontier = list(visited)
+    # Best match first. The order decides which articles fit within the limit per atom,
+    # and the order of a set differs each time Python starts.
+    frontier = primary["atom_id"].tolist()
     for hop in range(1, max_hops + 1):
         next_frontier: list[str] = []
         for src in frontier:
