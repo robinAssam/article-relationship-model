@@ -611,7 +611,9 @@ def classify_atom(
             return 1.0
         return weights.get((field, tag), unseen_weight)
 
-    q_tags = {f: set(query.get(f, []) or []) for f in LIST_FIELDS}
+    # Without duplicates, but not a set: the app lists the matches in this order,
+    # and the order of a set differs each time Python starts.
+    q_tags = {f: list(dict.fromkeys(query.get(f, []) or [])) for f in LIST_FIELDS}
     q_mass = sum(weight(f, t) for f in LIST_FIELDS for t in q_tags[f])
 
     query_id = query.get("atom_id")
@@ -636,15 +638,18 @@ def classify_atom(
                 continue
 
             # Exact overlap
-            shared = q_field & c_tags
-            for tag in shared:
+            for tag in q_field:
+                if tag not in c_tags:
+                    continue
                 w = weight(field, tag)
                 exact_raw += w
                 exact_matches.append((field, tag, round(w, 4)))
 
             # Semantic matches: for each query tag not exactly matched, find
             # the best semantically-similar tag on the candidate
-            for q_tag in q_field - shared:
+            for q_tag in q_field:
+                if q_tag in c_tags:
+                    continue
                 best_sim = 0.0
                 best_match: str | None = None
                 for related_tag, sim in sem_lookup.get((field, q_tag), []):
