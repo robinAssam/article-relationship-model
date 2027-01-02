@@ -61,7 +61,7 @@ THEMES: dict[str, Theme] = {
     "navy": Theme("Navy and blue", "#0b1430", "#14204a", "#1f2e63", "#30427f", "#eef2ff", "#a5b3dc",
                   "#7fa5ff", "#5b8cff", "blue", "#e8703a", "orange", "#6b7bab"),
     "light": Theme("Light", "#fafaf9", "#ffffff", "#f0efec", "#dcdad5", "#1c1b19", "#66625b",
-                   "#154273", "#2563a8", "blue", "#c9480f", "orange", "#a8a6a0", dark=False),
+                   "#154273", "#2563a8", "blue", "#c9480f", "orange", "#87847d", dark=False),
 }
 DEFAULT = "ink"
 

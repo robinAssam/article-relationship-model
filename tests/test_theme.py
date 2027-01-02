@@ -47,15 +47,20 @@ class ThemeTests(unittest.TestCase):
             for text in (t.ink, t.muted, t.accent):
                 for surface in (t.page, t.panel, t.soft):
                     self.assertGreaterEqual(contrast(text, surface), 4.5, f"{name}: {text} on {surface}")
-            for mark in (t.mark, t.second):
-                self.assertGreaterEqual(contrast(mark, t.panel), 3, f"{name}: {mark} on {t.panel}")
+            for mark in (t.mark, t.second, t.neutral):
+                for surface in (t.page, t.panel):
+                    self.assertGreaterEqual(contrast(mark, surface), 3, f"{name}: {mark} on {surface}")
+            # Words on a filled button
+            self.assertGreaterEqual(contrast(t.page, t.accent), 4.5, name)
 
     def test_config_has_the_default_theme(self):
         config = tomllib.loads((PROJECT_ROOT / ".streamlit" / "config.toml").read_text())["theme"]
         msg = CustomThemeConfig()
         themes._fill(msg, themes.THEMES[themes.DEFAULT])
         self.assertEqual(config.pop("base"), "dark")
-        config.pop("headingFont")
+        for shared in ("headingFont", "headingFontSizes", "headingFontWeights", "baseRadius",
+                       "showWidgetBorder"):  # the same in every theme
+            config.pop(shared)
         side = config.pop("sidebar")
         snake = lambda key: "".join("_" + c.lower() if c.isupper() else c for c in key)  # noqa: E731
         self.assertEqual({snake(k): v for k, v in config.items()},

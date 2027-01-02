@@ -187,6 +187,7 @@ annotations are in English while the law and case law are Dutch.
     src/paths.py                Where every data and result file lives
     src/data/                   Law text, atoms, scoring, graph walk, case law
     src/theme.py                Colour themes and the theme picker
+    src/illustration.py         The picture on the app's start page
     src/similarity/             Baselines (BM25, dense, hybrid) and metrics
     src/graph/                  Score spreading over citation and section links
 
@@ -202,8 +203,9 @@ annotations are in English while the law and case law are Dutch.
     data/                       Annotations, processed law text and citations
     outputs/                    Result tables and figures
     notebooks/                  Exploration and experiments
-    tests/test_pipeline.py      49 tests
+    tests/test_pipeline.py      50 tests
     tests/test_theme.py         6 tests for the colour themes
+    tests/test_illustration.py  2 tests: the picture shows real labels and links
 
 
 ## Setup

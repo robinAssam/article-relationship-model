@@ -6,20 +6,24 @@ Run with (from the repo root):
 
 A search page: describe a legal problem in plain Dutch or English, and the
 app decomposes it into atoms (LLM), ranks the statutory articles, walks the
-atom graph from the best matches, and shows the evidence. Preset and
-tag-based queries and the scoring parameters live in the sidebar.
+atom graph from the best matches, and shows the evidence. The search by label
+and the scoring parameters are under the search box, the history in the sidebar.
 """
 
 from __future__ import annotations
 
 import hmac
 import html
+import math
 import os
+import re
 import sys
+import textwrap
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
+from streamlit.delta_generator import DeltaGenerator
 
 
 # Find the project root, so the app runs from any working directory
@@ -49,89 +53,125 @@ from src.data.query import (  # noqa: E402
     text_to_query_atoms,
 )
 from src.data.reasoning import chained_reasoning  # noqa: E402
+from src.data.statutes import official_url  # noqa: E402
+from src.illustration import how_it_works  # noqa: E402
 from src.paths import ANNOTATIONS  # noqa: E402
 from src.theme import theme_picker, use_theme  # noqa: E402
 
 
 st.set_page_config(
     page_title="Statute Navigator",
-    page_icon="⚖",
+    page_icon=":material/balance:",
     layout="wide",
-    initial_sidebar_state="collapsed",
+    initial_sidebar_state="collapsed",  # only the history: empty at first
 )
 
 # mark: the query's direct matches. second: explicit references between articles.
 THEME = use_theme()
 MARK, SECOND = THEME.mark_name, THEME.second_name  # for the explanations
 
-st.markdown(
+st.html(
     f"""
     <style>
     /* Below the toolbar, which is 3.75rem high and takes the clicks above that */
     .block-container {{ max-width: 1180px; padding-top: 3.9rem; }}
     footer {{ visibility: hidden; }}
-    [data-testid="stHeader"] {{ background: transparent; }}
+    /* Opaque, so that the page does not show through the toolbar when it scrolls */
+    [data-testid="stHeader"] {{ background: {THEME.page}; }}
+    [data-testid="stMain"] {{ scroll-padding-top: 4rem; }}
+    /* Streamlit writes in white on the accent colour: too faint on gold */
+    [data-testid="stChatInputSubmitButton"]:not(:disabled),
+    [data-testid="stBaseButton-primaryFormSubmit"] {{ color: {THEME.page} !important; }}
+
+    /* Keyboard focus, and edges of controls that stand out 3:1 from what is around them */
+    :is(a, button, summary, input, textarea, [role=tab], [role=slider]):focus-visible {{
+        outline: 2px solid {THEME.accent} !important; outline-offset: 2px; }}
+    /* The search box and the label pickers show it on their own edge */
+    :is(.st-key-q_input textarea, [data-baseweb="select"] input):focus-visible {{ outline: none !important; }}
+    .st-key-q_input [data-testid="stChatInput"]:focus-within > div {{
+        border-color: {THEME.accent} !important; box-shadow: 0 0 0 1px {THEME.accent}; }}
+    .st-key-q_input [data-testid="stChatInput"] > div,
+    [data-baseweb="select"] > div, [data-baseweb="input"] {{ border-color: {THEME.neutral}; }}
+
+    /* Streamlit's own icon font, for icons inside HTML */
+    .icon {{ font-family: "Material Symbols Rounded"; font-weight: 400; font-style: normal;
+             line-height: 1; vertical-align: -0.15em; letter-spacing: normal; white-space: nowrap; }}
+    .st-key-to_top {{ position: absolute; }}  /* takes no room */
+    .sr-only {{ position: absolute; width: 1px; height: 1px; overflow: hidden;
+                clip-path: inset(50%); white-space: nowrap; }}
 
     .brand {{ font-family: "Source Serif", Georgia, serif; font-size: 1.15rem; font-weight: 600; }}
-    .hero-title {{ font-family: "Source Serif", Georgia, serif; text-align: center;
-                   font-size: 3.1rem; font-weight: 500; line-height: 1.15;
-                   letter-spacing: -0.02em; margin: 3vh 0 0.5rem; }}
-    .hero-sub   {{ text-align: center; color: {THEME.muted}; font-size: 1.05rem;
-                   margin-bottom: 1.6rem; }}
+    .brand .icon {{ color: {THEME.accent}; font-size: 1.4rem; margin-right: 0.2rem; }}
+    .lead {{ text-align: center; color: {THEME.muted}; font-size: 1.1rem; line-height: 1.5;
+             max-width: 40rem; margin: 0 auto 0.8rem; }}
+    .note {{ color: {THEME.muted}; font-size: 0.875rem; line-height: 1.5; margin: 0; }}
+    div[class*="st-key-card_"] summary {{ color: {THEME.muted}; opacity: 1; }}
+    .try-label {{ text-align: center; color: {THEME.muted}; font-size: 0.875rem; margin-top: 0.8rem; }}
+
+    .query-title {{ font-family: "Source Serif", Georgia, serif; font-size: 1.6rem; font-weight: 600; margin: 0; padding: 0.6rem 0 0.3rem; }}
 
     .st-key-q_input textarea {{ font-size: 1.08rem; line-height: 1.5; }}
-    .st-key-q_input [data-testid="stChatInput"] {{ border-radius: 0.8rem; }}
-    .try-label {{ text-align: center; color: {THEME.muted}; font-size: 0.8rem; margin: 1.1rem 0 0.3rem; }}
-    .st-key-examples button, .st-key-presets button {{
-        border-radius: 999px; font-size: 0.85rem; padding: 0.15rem 0.9rem;
-        background: {THEME.panel};
-    }}
-    .st-key-examples button:hover, .st-key-presets button:hover {{ background: {THEME.soft}; }}
-    .query-echo {{ font-family: "Source Serif", Georgia, serif; font-size: 1.3rem;
-                   line-height: 1.4; margin-top: 0.4rem; }}
-
-    .section {{ font-family: "Source Serif", Georgia, serif; font-size: 1.35rem; font-weight: 600; }}
-    .subsection {{ font-size: 0.98rem; font-weight: 600; }}
-    .why-part {{ margin: 0.3rem 0 0.15rem; }}
-    .why-line {{ font-size: 0.85rem; margin-left: 0.6rem; }}
-    div[class*="st-key-sec_"] {{ margin-top: 1.4rem; }}
-    /* Streamlit pulls text up a little; undo that so buttons beside it line up */
-    div[class*="st-key-sec_"] [data-testid="stMarkdownContainer"],
-    .st-key-top_bar [data-testid="stMarkdownContainer"] {{ margin-bottom: 0; }}
-    .section-sub {{ color: {THEME.muted}; font-size: 0.85rem; margin-bottom: 0.4rem; }}
+    :is(.st-key-examples, .st-key-presets) button {{
+        border-radius: 999px; padding: 0.2rem 1rem; background: {THEME.panel}; }}
+    :is(.st-key-examples, .st-key-presets) button:hover {{ background: {THEME.soft}; }}
+    /* The sidebar holds the history: a clock instead of Streamlit's arrows */
+    [data-testid="stSidebarCollapseButton"] {{ visibility: visible; }}
+    :is([data-testid="stSidebarCollapseButton"], [data-testid="stExpandSidebarButton"])
+        [data-testid="stIconMaterial"] {{ font-size: 0; color: {THEME.muted}; }}
+    :is([data-testid="stSidebarCollapseButton"], [data-testid="stExpandSidebarButton"])
+        [data-testid="stIconMaterial"]::before {{ content: "history"; font-size: 1.5rem; }}
+    .st-key-recent button, .st-key-recent button > div {{ justify-content: flex-start; width: 100%; }}
 
     div[class*="st-key-card_"] {{ background: {THEME.panel}; border: 1px solid {THEME.line};
-                                  border-radius: 0.7rem; padding: 1rem 1.2rem; }}
-    div[class*="st-key-card_"] div[class*="st-key-sec_"] {{ margin-top: 0; }}
-    div[class*="st-key-card_"] [data-testid="stExpander"] details {{ background: {THEME.page}; }}
-    .crumb  {{ font-size: 0.8rem; color: {THEME.muted}; }}
-    .result-title {{ font-family: "Source Serif", Georgia, serif; font-size: 1.3rem;
-                     font-weight: 600; color: {THEME.accent}; }}
-    .result-meta  {{ font-size: 0.8rem; color: {THEME.muted}; margin-left: 0.4rem; }}
-    .snippet {{ font-size: 0.95rem; line-height: 1.5; margin-top: 0.15rem; }}
-    .scorebar {{ height: 4px; border-radius: 2px; background: {THEME.line};
-                 margin: 0.6rem 0 0.9rem; width: 220px; }}
-    .scorebar > div {{ height: 4px; border-radius: 2px; background: {THEME.mark}; }}
+                                  border-radius: 0.7rem; padding: 1.1rem 1.3rem;
+                                  transition: border-color 120ms ease-out; }}
+    div[class*="st-key-card_"]:hover {{ border-color: {THEME.neutral}; }}
+    .crumb  {{ font-size: 0.875rem; color: {THEME.muted}; }}
+    .result-head {{ display: flex; flex-wrap: wrap; justify-content: space-between;
+                    align-items: center; gap: 0.2rem 1rem; }}
+    .result-title {{ font-family: "Source Serif", Georgia, serif; font-size: 1.35rem;
+                     font-weight: 600; margin: 0; padding: 0.15rem 0; }}
+    .result-title a {{ color: {THEME.accent}; text-decoration: none; }}
+    .result-title a:hover {{ text-decoration: underline; }}
+    .result-title .icon {{ font-size: 1rem; }}
+    .score {{ font-size: 0.875rem; color: {THEME.muted}; }}
+    .score b {{ font-size: 1.05rem; color: {THEME.ink}; font-variant-numeric: tabular-nums; }}
+    .scorebar {{ display: inline-block; width: 6rem; height: 6px; margin-left: 0.5rem;
+                 vertical-align: middle; border-radius: 3px; background: {THEME.line}; overflow: hidden; }}
+    .scorebar > span {{ display: block; height: 100%; background: {THEME.mark}; border-radius: 3px;
+                        transform-origin: left; }}
+    /* The words of the law are in serif; everything the app says about them is not */
+    .law {{ font-family: "Source Serif", Georgia, serif; font-size: 1.02rem; line-height: 1.6;
+            max-width: 70ch; margin: 0.3rem 0 0.5rem; }}
 
-    .atom-row {{ margin: 0.25rem 0 0.7rem; }}
-    .atom-text {{ font-size: 0.95rem; }}
-    .chip {{ display: inline-block; padding: 1px 10px; margin: 3px 4px 0 0;
+    .atom-row {{ margin: 0.25rem 0 0.9rem; line-height: 1.5; }}
+    .why-part {{ margin: 0.5rem 0 0.15rem; }}
+    .why-line {{ font-size: 0.9rem; line-height: 1.5; margin-left: 0.6rem; }}
+    .chip {{ display: inline-block; padding: 2px 10px; margin: 3px 4px 0 0;
              border-radius: 999px; border: 1px solid {THEME.line}; background: {THEME.soft};
-             font-size: 0.78rem; }}
+             font-size: 0.85rem; }}
     .chip b {{ font-weight: 500; color: {THEME.muted}; margin-right: 4px; }}
 
-    .step {{ border-left: 2px solid {THEME.line}; padding: 0.1rem 0 0.6rem 0.9rem; }}
+    .step {{ border-left: 3px solid {THEME.neutral}; padding: 0.1rem 0 0.6rem 0.9rem; }}
     .step.anchor {{ border-left-color: {THEME.mark}; }}
     .step.reference {{ border-left-color: {THEME.second}; }}
-    .step-head {{ font-size: 0.85rem; }}
-    .step-via  {{ font-size: 0.78rem; color: {THEME.muted}; }}
+    .step h4 {{ font-size: 0.95rem; font-weight: 600; margin: 0; padding: 0; }}
+
+    /* Short, and only when something appears: no movement for who asked for none */
+    @keyframes rise {{ from {{ opacity: 0; transform: translateY(6px); }} }}
+    @keyframes grow {{ from {{ transform: scaleX(0); }} }}
+    div[class*="st-key-card_"] {{ animation: rise 220ms ease-out; }}
+    .scorebar > span {{ animation: grow 400ms ease-out; }}
+    @media (prefers-reduced-motion: reduce) {{
+        *, *::before, *::after {{ animation: none !important; transition: none !important; }}
+    }}
     </style>
-    """,
-    unsafe_allow_html=True,
+    """
 )
 
 
-@st.cache_resource(show_spinner="Loading atoms, edges, and encoder…")
+@st.cache_resource(show_spinner="Getting the law text and the language model ready. "
+                                "After a restart this can take a minute…")
 def load_pipeline() -> dict:
     """One-time pipeline load. Rebuilds only if the underlying files change."""
     # Real articles only: the synthetic Lunar corpus is a test fixture.
@@ -180,6 +220,13 @@ PRESETS: dict[str, dict] = {
         "legal_relations": ["service relationship"],
         "residual": ["damage", "fault", "liability"],
     },
+}
+
+# What the label fields of an atom are called on the page
+FIELD_NAMES = {
+    "actors": "Who", "acts": "What they do", "legal_relations": "Legal relation",
+    "residual": "Key terms", "temporal": "When", "geographical_domain": "Where",
+    "explicit_references": "References", "hierarchies": "Hierarchy",
 }
 
 EXAMPLES: dict[str, str] = {
@@ -245,11 +292,9 @@ def _check_password() -> bool:
     if not expected or st.session_state.get("authenticated"):
         return True
 
-    render_top_bar(brand=False)
-    st.markdown('<div class="hero-title">⚖ Statute Navigator</div>',
-                unsafe_allow_html=True)
-    st.markdown('<div class="hero-sub">This demo is password protected.</div>',
-                unsafe_allow_html=True)
+    render_top_bar()
+    st.title("Statute Navigator", anchor=False, text_alignment="center")
+    st.html('<p class="lead">This demo is password protected.</p>')
     _, mid, _ = st.columns([2, 3, 2])
     with mid:
         with st.form("login", border=False):
@@ -268,10 +313,20 @@ def decompose_question(question: str, vocabulary: dict[str, list[str]]) -> list[
     return text_to_query_atoms(question, vocabulary=vocabulary)
 
 
+def _submit(search: dict) -> None:
+    """Show this search, and put it on top of the recent ones."""
+    st.session_state["submitted"] = search
+    st.session_state["n_searches"] = st.session_state.get("n_searches", 0) + 1
+    recent = [r for r in st.session_state.get("recent", []) if r != search]
+    st.session_state["recent"] = [search, *recent][:5]
+    # Keep the question in the box, so it can be corrected instead of retyped
+    st.session_state["q_input"] = search["title"] if search["kind"] == "question" else ""
+
+
 def _submit_question(text: str) -> None:
     text = (text or "").strip()
     if text:
-        st.session_state["submitted"] = {"kind": "question", "text": text}
+        _submit({"kind": "question", "title": text})
 
 
 def _on_search() -> None:
@@ -279,54 +334,82 @@ def _on_search() -> None:
     _submit_question(st.session_state.get("q_input"))
 
 
-def _submit_tags(label: str, query: dict) -> None:
-    st.session_state["submitted"] = {"kind": "tags", "label": label, "query": query}
+def _submit_labels(title: str, query: dict) -> None:
+    _submit({"kind": "labels", "title": title, "query": query})
 
 
-def _use_preset(label: str) -> None:
+def _use_preset(title: str) -> None:
     query = _query_template()
-    for field, values in PRESETS[label].items():
+    for field, values in PRESETS[title].items():
         query[field] = list(values)
-    _submit_tags(label, query)
+    _submit_labels(title, query)
 
 
-def render_sidebar(tags_by_field: dict[str, list[str]]) -> dict:
-    st.sidebar.header("Search settings")
-    params = {
-        "alpha": st.sidebar.slider(
-            "Exact vs semantic (alpha)", 0.0, 1.0, 0.5, 0.05,
-            help="Higher values weight exact tag matches more; lower values weight "
-                 "semantic similarity more. 0.5 values an exact match and a perfect "
-                 "semantic match equally.",
-        ),
-        "top_k": st.sidebar.slider("Starting atoms for the graph walk", 1, 5, 3),
-        "max_hops": st.sidebar.slider("Graph hops", 1, 2, 1),
-        "min_edge_strength": st.sidebar.slider(
-            "Minimum shared-tag strength", 0.5, 5.0, 2.0, 0.5,
-            help="How strongly two atoms must share tags before the walker follows the link.",
-        ),
-        "n_results": st.sidebar.slider("Results shown", 3, 10, 5),
-    }
+def _new_search() -> None:
+    st.session_state.pop("submitted", None)
+    st.session_state["q_input"] = ""
 
-    st.sidebar.divider()
-    st.sidebar.header("Tag builder (advanced)")
-    st.sidebar.caption("Skip the LLM and query with tags from the corpus vocabulary.")
 
-    query = _query_template()
-    label = "Custom tag query"
-    for field in ["actors", "acts", "legal_relations", "residual", "temporal",
-                  "geographical_domain", "explicit_references", "hierarchies"]:
-        query[field] = st.sidebar.multiselect(
-            field.replace("_", " ").capitalize(),
-            sorted(tags_by_field.get(field, [])),
-            key=f"tag_{field}",
+# Search settings, with the values they start at
+SETTINGS = {"n_results": 5, "alpha": 0.5, "top_k": 3, "max_hops": 1, "min_edge_strength": 2.0}
+
+
+def _reset_settings() -> None:
+    st.session_state.update(SETTINGS)
+
+
+def render_history() -> None:
+    with st.sidebar:
+        st.subheader("History", anchor=False)
+        recent = st.session_state.get("recent", [])
+        if not recent:
+            st.html('<p class="note">Your searches in this visit appear here. '
+                    "They are gone when you close the page.</p>")
+        with st.container(key="recent", gap=None):
+            for i, search in enumerate(recent):
+                icon = "chat" if search["kind"] == "question" else "sell"
+                st.button(_short(search["title"], 34), key=f"recent_{i}", type="tertiary",
+                          icon=f":material/{icon}:", help=search["title"], width="stretch",
+                          on_click=_submit, args=(search,))
+
+
+def render_search_options(tags_by_field: dict[str, list[str]]) -> dict:
+    """The two other ways to steer a search, as buttons under the search box."""
+    for name, value in SETTINGS.items():
+        st.session_state.setdefault(name, value)
+
+    with st.popover("Search by label", icon=":material/sell:", type="tertiary"):
+        st.html('<p class="note">Pick labels from the law text yourself. '
+                "No AI model reads your question.</p>")
+        query = _query_template()
+        for field in ["actors", "acts", "legal_relations", "residual", "temporal",
+                      "geographical_domain", "explicit_references", "hierarchies"]:
+            query[field] = st.multiselect(
+                FIELD_NAMES[field], sorted(tags_by_field.get(field, [])), key=f"tag_{field}",
+            )
+        picked = [t for f in LIST_FIELDS for t in query[f]]
+        st.button(
+            "Search these labels", icon=":material/search:", width="stretch",
+            on_click=_submit_labels, args=(", ".join(picked), query), disabled=not picked,
         )
-    st.sidebar.button(
-        "Run tag query", width="stretch",
-        on_click=_submit_tags, args=(label, query),
-        disabled=not any(query[f] for f in LIST_FIELDS),
-    )
-    return params
+
+    with st.popover("Settings", icon=":material/tune:", type="tertiary"):
+        st.slider("Results shown", 3, 10, key="n_results")
+        st.slider(
+            "Weight of exact labels", 0.0, 1.0, step=0.05, key="alpha",
+            help="Higher: the same label counts more. Lower: a label with a similar meaning "
+                 "counts more. At 0.5 an exact match and a perfect similar match count equally.",
+        )
+        st.slider("Starting points for the graph", 1, 5, key="top_k")
+        st.slider("Steps through the graph", 1, 2, key="max_hops")
+        st.slider(
+            "Minimum shared-label strength", 0.5, 5.0, step=0.5, key="min_edge_strength",
+            help="How strongly two statements must share labels before the link is followed.",
+        )
+        st.button("Back to the standard settings", icon=":material/restart_alt:",
+                  type="tertiary", on_click=_reset_settings,
+                  disabled=all(st.session_state[k] == v for k, v in SETTINGS.items()))
+    return {name: st.session_state[name] for name in SETTINGS}
 
 
 def _esc(text: str) -> str:
@@ -344,16 +427,19 @@ def _short(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rsplit(" ", 1)[0] + "…"
 
 
+def _parts(n: int) -> str:
+    return f"{n} part" if n == 1 else f"{n} parts"
+
+
 def _chips(atom: dict) -> str:
     return "".join(
-        f'<span class="chip"><b>{_esc(f.replace("_", " "))}</b>{_esc(t)}</span>'
+        f'<span class="chip"><b>{FIELD_NAMES[f]}</b>{_esc(t)}</span>'
         for f in LIST_FIELDS for t in atom.get(f, [])
     )
 
 
 INFO = {
     "decomposition": (
-        "**How your question was split up**\n\n"
         "An AI model broke your question into *atoms*: the smallest pieces that each "
         "say one legal thing. A part marked *fact / requirement* describes what "
         "happened; a part marked *consequence* describes what you want or what "
@@ -384,17 +470,17 @@ INFO = {
         "read the article itself. Open **Why this score?** under a result to see "
         "exactly which labels matched."
     ),
-    "results_tags": (
+    "results_labels": (
         "**What the match score means**\n\n"
         "Every statement in the law carries labels: who acts, what they do, and the "
-        "key terms. The match score measures how much your tags overlap with the "
+        "key terms. The match score measures how much your labels overlap with the "
         "labels of an article's best-matching statement:\n\n"
-        "- A tag the statement also has adds to the score.\n"
-        "- Rare tags count more than common ones. *Patient* appears almost "
+        "- A label the statement also has adds to the score.\n"
+        "- Rare labels count more than common ones. *Patient* appears almost "
         "everywhere, so sharing it says little; a specific act or term says a lot.\n"
-        "- A tag that is only *similar* to one of the statement's labels counts "
+        "- A label that is only *similar* to one of the statement's labels counts "
         "partly, depending on how similar the two are.\n"
-        "- Tags or labels that find no match pull the score down.\n\n"
+        "- Labels on either side that find no match pull the score down.\n\n"
         "The score runs from **0** (nothing in common) to **1** (exactly the same "
         "labels). There is no pass mark: it measures overlap, not whether the article "
         "legally applies. Open **Why this score?** under a result to see exactly "
@@ -408,15 +494,6 @@ INFO = {
         "searches. Hover over a bar to see the text that matched. Articles that "
         "matched nothing are left out."
     ),
-    "graph": (
-        "**Two views of the same articles**\n\n"
-        "Both graphs show the articles the search reached and how they are linked. "
-        "The *focused view* puts the direct matches in the centre and sizes each "
-        "article by its match score. The *network view* is the original layout, "
-        "where linked articles pull each other together.\n\n"
-        "The graphs show *why* articles are related, not whether they apply to your "
-        "case. Hover over a circle for details."
-    ),
     "graph_focused": (
         "**Reading the focused view**\n\n"
         f"**{MARK.capitalize()}** circles matched your question directly and sit in the centre; "
@@ -426,102 +503,100 @@ INFO = {
         "text, for example *without prejudice to article 448*. The arrow points to "
         "the article being cited.\n\n"
         "A **dotted line** means the two articles share concepts: the same actors, "
-        "acts or terms. A thicker line means more, and more specific, shared concepts."
+        "acts or terms. A thicker line means more, and more specific, shared concepts.\n\n"
+        "The graph shows *why* articles are related, not whether they apply to your "
+        "case. Hover over a circle for details."
     ),
     "graph_network": (
         "**Reading the network view**\n\n"
-        "This is the original graph. Articles are placed so that linked articles pull "
-        "towards each other, so tightly connected groups end up close together.\n\n"
+        "The same articles, placed so that linked articles pull towards each other: "
+        "tightly connected groups end up close together.\n\n"
         f"**{MARK.capitalize()}** circles are the articles that matched your question directly "
         "(the starting points); **grey** ones were reached through the graph. A "
         f"**{SECOND} line** is an explicit reference between two articles; a **dotted "
         "line** means they share concepts. Circle size only marks starting points "
-        "versus the rest; it does not show the score."
+        "versus the rest; it does not show the score.\n\n"
+        "The graph shows *why* articles are related, not whether they apply to your case."
     ),
     "trail": (
         "**Reading the trail**\n\n"
         "**Starting points** are the single legal statements (atoms) that matched "
         "your question best. Their number is the match score, from 0 to 1.\n\n"
-        "**Linked atoms** were reached in one step from a starting point. The grey "
+        "**Linked statements** were reached by following a link. The small "
         "line under each says how:\n\n"
         "- *references* means one statement explicitly cites the other article;\n"
-        "- *shares [...]* lists the concepts both statements contain.\n\n"
+        "- *shares ...* lists the concepts both statements contain.\n\n"
         "The number next to a shared-concept link is its **strength**, not a 0-1 "
         "score. Each shared concept adds points, and rarer concepts add more, so "
         "higher means more and more specific overlap. Links weaker than the "
-        "*Minimum shared-tag strength* setting in the sidebar are not followed."
+        "*Minimum shared-label strength* under **Settings** are not followed."
     ),
 }
 
 
-def section(title: str, subtitle: str = "", info: str | None = None,
-            level: str = "section") -> None:
-    """Section heading, with an (i) button that explains it when ``info`` is given.
-
-    ``level="subsection"`` gives a smaller heading for a part of a section.
-    """
-    with st.container(horizontal=True, vertical_alignment="center", gap="small",
-                      key=f"sec_{abs(hash(title))}"):
-        st.markdown(f'<div class="{level}">{_esc(title)}</div>', unsafe_allow_html=True)
+def section(title: str, subtitle: str = "", info: str | None = None, small: bool = False) -> None:
+    """Section heading, with a button that explains it when ``info`` is given."""
+    with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+        (st.subheader if small else st.header)(title, anchor=False, width="content")
         if info:
-            with st.popover("", icon=":material/info:", type="tertiary",
-                            help="What do these numbers mean?"):
+            with st.popover("How to read this", icon=":material/help:", type="tertiary"):
                 st.markdown(info)
     if subtitle:
-        st.markdown(f'<div class="section-sub">{_esc(subtitle)}</div>', unsafe_allow_html=True)
+        st.html(f'<p class="note">{_esc(subtitle)}</p>')
 
 
-def render_top_bar(brand: bool = True) -> None:
-    """The theme picker, with the name beside it when the large title is not shown."""
+def render_top_bar() -> None:
+    """The name, and on the right the buttons that are useful on every page."""
     with st.container(horizontal=True, vertical_alignment="center",
                       horizontal_alignment="distribute", key="top_bar"):
-        st.markdown(f'<div class="brand">{"⚖ Statute Navigator" if brand else ""}</div>',
-                    unsafe_allow_html=True)
-        theme_picker(THEME)
+        st.html('<div class="brand"><span class="icon" aria-hidden="true">balance</span> '
+                "Statute Navigator</div>", width="content")
+        with st.container(horizontal=True, vertical_alignment="center", width="content"):
+            if "submitted" in st.session_state:
+                st.button("New search", icon=":material/add:", type="tertiary", on_click=_new_search)
+            theme_picker(THEME)
 
 
-def render_hero(compact: bool = False) -> None:
-    """The search box and examples; ``compact`` leaves out the title, above results."""
-    render_top_bar(brand=compact)
-    if not compact:
-        st.markdown('<div class="hero-title">⚖ Statute Navigator</div>',
-                    unsafe_allow_html=True)
-        st.markdown(
-            '<div class="hero-sub">Describe a legal problem in English or Dutch and find the '
-            "Dutch statutory articles that apply. WGBO and Book 6 BW.</div>",
-            unsafe_allow_html=True,
-        )
-    _, mid, _ = st.columns([1, 6, 1])
+def render_search_box(align: str = "left") -> DeltaGenerator:
+    """The search box. Returns the place under it for ``render_search_options``."""
+    # Grows with the text; Enter searches, Shift+Enter adds a line. Outside a container
+    # Streamlit would pin it to the bottom of the window and scroll there.
+    with st.container(gap="xsmall"):
+        st.chat_input("Describe your legal problem in English or Dutch", key="q_input",
+                      on_submit=_on_search)
+        return st.container(horizontal=True, horizontal_alignment=align)
+
+
+def render_start_page() -> DeltaGenerator:
+    st.title("Find the Dutch law behind your question", anchor=False, text_alignment="center")
+    st.html('<p class="lead">Describe what happened. You get the articles of the Civil Code '
+            "that match, and the reason for each one.</p>")
+    _, mid, _ = st.columns([1, 8, 1])
     with mid:
-        # Grows with the text; Enter searches, Shift+Enter adds a line.
-        st.chat_input(
-            "Describe your legal problem…  (Enter to search, Shift+Enter for a new line)",
-            key="q_input", on_submit=_on_search,
-        )
-        st.markdown('<div class="try-label">Example questions</div>', unsafe_allow_html=True)
-        with st.container(key="examples", horizontal=True, horizontal_alignment="center"):
-            for label, example in EXAMPLES.items():
-                st.button(label, key=f"ex_{label}", width="content",
-                          on_click=_submit_question, args=(example,))
-        st.markdown('<div class="try-label">Preset tag queries · no LLM needed</div>',
-                    unsafe_allow_html=True)
-        with st.container(key="presets", horizontal=True, horizontal_alignment="center"):
-            for label in PRESETS:
-                st.button(label, key=f"pre_{label}", width="content",
-                          on_click=_use_preset, args=(label,))
+        options = render_search_box(align="center")
+        st.html('<p class="note" style="text-align:center">An AI model (Claude, by Anthropic) reads '
+                "your question, so leave out names. This is a research prototype, not legal advice.</p>")
+    st.html('<div class="try-label">Try an example question</div>')
+    with st.container(key="examples", horizontal=True, horizontal_alignment="center"):
+        for label, example in EXAMPLES.items():
+            st.button(label, key=f"ex_{label}", icon=":material/chat:", help=example,
+                      on_click=_submit_question, args=(example,))
+    st.html('<div class="try-label">Or a ready-made set of labels, without the AI model</div>')
+    with st.container(key="presets", horizontal=True, horizontal_alignment="center"):
+        for label in PRESETS:
+            st.button(label, key=f"pre_{label}", icon=":material/sell:",
+                      on_click=_use_preset, args=(label,))
+    st.html(how_it_works(THEME))
+    return options
 
 
 def render_decomposition(atoms: list[dict]) -> None:
-    section("How your question was read",
-            f"Split into {len(atoms)} atoms and labelled with the same schema as the statutes.",
-            info=INFO["decomposition"])
-    for atom in atoms:
-        kind = "fact / requirement" if atom["condition_type"] == "pre_condition" else "consequence"
-        st.markdown(
-            f'<div class="atom-row"><span class="atom-text">{_esc(atom["text"])}</span> '
-            f'<span class="result-meta">{kind}</span><br>{_chips(atom)}</div>',
-            unsafe_allow_html=True,
-        )
+    with st.expander(f"How your question was read: {_parts(len(atoms))}", icon=":material/call_split:"):
+        for atom in atoms:
+            kind = "fact / requirement" if atom["condition_type"] == "pre_condition" else "consequence"
+            st.html(f'<div class="atom-row">{_esc(atom["text"])} <span class="note">{kind}</span>'
+                    f"<br>{_chips(atom)}</div>")
+        st.markdown(INFO["decomposition"])
 
 
 def _rarity(weight: float) -> str:
@@ -541,106 +616,134 @@ def _explain_match(part: dict, atom_id: str, pipe: dict, alpha: float) -> pd.Ser
     )["scores_by_atom"].iloc[0]
 
 
-def render_why(parts: list[dict], best_atoms: dict[str, str], pipe: dict, alpha: float,
-               multi_atom: bool) -> None:
+def render_why(explained: list[tuple[dict, pd.Series | None]], texts: pd.Series,
+               pipe: dict, multi_atom: bool) -> None:
     """Explain a result's score: which labels matched, how, and which did not."""
     df = pipe["df"].set_index("atom_id")
     lines = []
-    for i, part in enumerate(parts, start=1):
+    for i, (part, row) in enumerate(explained, start=1):
         title = (f"Part {i}: “{_esc(_short(part.get('text', ''), 90))}”" if multi_atom
-                 else "Your tags")
-        atom_id = best_atoms.get(part["atom_id"])
-        if not atom_id:
+                 else "Your labels")
+        if row is None:
             lines.append(f'<div class="why-part"><b>{title}</b></div>'
                          '<div class="why-line">Not matched by any statement in this article.</div>')
             continue
-        row = _explain_match(part, atom_id, pipe, alpha)
+        atom_id = row["atom_id"]
         lines.append(
             f'<div class="why-part"><b>{title}</b> → best statement '
             f'<b>{_esc(atom_id)}</b>, match {row["combined_score"]:.2f}</div>'
-            f'<div class="why-line" style="opacity:0.7">“{_esc(_short(df.at[atom_id, "text"], 140))}”</div>'
+            f'<div class="why-line note"{_law_lang()}>“{_esc(_short(texts[atom_id], 140))}”</div>'
         )
         matched_q = set()
         for field, tag, weight in row["exact_matches"]:
             matched_q.add((field, tag))
-            lines.append(f'<div class="why-line">✓ Same label · {_esc(field.replace("_", " "))}: '
+            lines.append(f'<div class="why-line">✓ Same label · {FIELD_NAMES[field]}: '
                          f'<i>{_esc(tag)}</i> ({_rarity(weight)})</div>')
         for field, q_tag, c_tag, sim in row["semantic_matches"]:
             matched_q.add((field, q_tag))
-            lines.append(f'<div class="why-line">≈ Similar label · {_esc(field.replace("_", " "))}: '
+            lines.append(f'<div class="why-line">≈ Similar label · {FIELD_NAMES[field]}: '
                          f'your <i>{_esc(q_tag)}</i> ~ the article\'s <i>{_esc(c_tag)}</i> '
                          f'({sim:.0%} similar, counts partly)</div>')
         missing = [(f, t) for f in LIST_FIELDS for t in part.get(f, []) if (f, t) not in matched_q]
         for field, tag in missing:
-            lines.append(f'<div class="why-line">✗ No match · {_esc(field.replace("_", " "))}: '
+            lines.append(f'<div class="why-line">✗ No match · {FIELD_NAMES[field]}: '
                          f'<i>{_esc(tag)}</i> (lowers the score)</div>')
         own = sum(len(df.at[atom_id, f]) for f in LIST_FIELDS)
         extra = own - len(row["exact_matches"])
         if extra > 0:
-            lines.append(f'<div class="why-line" style="opacity:0.7">The statement has {extra} '
+            lines.append(f'<div class="why-line note">The statement has {extra} '
                          "other label(s) your question did not mention, which also lowers "
                          "the score a little.</div>")
     if multi_atom:
-        lines.append('<div class="why-line" style="margin-top:0.5rem;opacity:0.7">The article\'s '
-                     f"match is the average of these {len(parts)} part score(s); unmatched "
+        lines.append('<div class="why-line note" style="margin-top:0.5rem">The article\'s '
+                     f"match is the average of these {len(explained)} part score(s); unmatched "
                      "parts count as 0.</div>")
-    st.markdown("".join(lines), unsafe_allow_html=True)
+    st.html("".join(lines))
+
+
+def _matched_labels(explained: list[tuple[dict, pd.Series | None]], limit: int = 5) -> str:
+    """The labels behind a score as chips, the same ones first."""
+    rows = [row for _, row in explained if row is not None]
+    labels = list(dict.fromkeys(
+        [f"✓ {tag}" for row in rows for _, tag, _ in row["exact_matches"]]
+        + [f"≈ {tag}" for row in rows for _, _, tag, _ in row["semantic_matches"]]))
+    chips = "".join(f'<span class="chip">{_esc(label)}</span>' for label in labels[:limit])
+    more = len(labels) - limit
+    return chips + (f' <span class="note">and {more} more</span>' if more > 0 else "")
+
+
+def _law_texts(df: pd.DataFrame) -> pd.Series:
+    """The statements by atom id, in the language chosen above the results."""
+    return df.set_index("atom_id")["text_nl" if _law_lang() else "text"]
+
+
+def _law_lang() -> str:
+    """Tells screen readers to pronounce a statement as Dutch when it is."""
+    return ' lang="nl"' if st.session_state.get("law_language") == "Nederlands" else ""
 
 
 def render_results(ranking: pd.DataFrame, pipe: dict, multi_atom: bool, n: int,
                    parts: list[dict], alpha: float) -> None:
-    n_parts = len(parts)
-    texts = pipe["df"].set_index("atom_id")["text"]
     score_col = "coverage" if multi_atom else "article_score"
-    top = ranking.head(n)
-    max_score = max(float(ranking[score_col].max()), 1e-9)
+    found = ranking[ranking[score_col] > 0]
+    top = found.head(n)
 
     left, right = st.columns([3, 2], gap="large")
     with left:
-        info = (INFO["results_question"].format(n=n_parts) if multi_atom
-                else INFO["results_tags"])
         section("Best matching articles",
-                f"{len(ranking)} articles ranked. Showing the top {len(top)}.", info=info)
+                info=(INFO["results_question"].format(n=len(parts)) if multi_atom
+                      else INFO["results_labels"]))
+        with st.container(horizontal=True, vertical_alignment="center",
+                          horizontal_alignment="distribute"):
+            st.html(f'<p class="note" role="status">{len(found)} of {len(ranking)} articles match. '
+                    f"Showing the best {len(top)}.</p>", width="content")
+            st.segmented_control("Language of the law text", ["English", "Nederlands"],
+                                 default="English", required=True, key="law_language",
+                                 label_visibility="collapsed", persist_state="session")
+        texts = _law_texts(pipe["df"])
         for r in top.itertuples(index=False):
+            best_atoms = r.best_atoms if multi_atom else {parts[0]["atom_id"]: r.best_atom}
+            explained = [(part, _explain_match(part, best_atoms[part["atom_id"]], pipe, alpha)
+                          if part["atom_id"] in best_atoms else None) for part in parts]
             score = getattr(r, score_col)
             if multi_atom:
-                best = sorted(set(r.best_atoms.values()))
-                snippet = " … ".join(texts.get(a, "") for a in best[:2])
-                meta = f"covers {r.n_query_atoms_matched} of {n_parts} part(s)"
+                snippet = " … ".join(texts[a] for a in sorted(set(best_atoms.values()))[:2])
+                covers = f'<span class="note">Covers {r.n_query_atoms_matched} of {_parts(len(parts))}:</span> '
             else:
-                best = [r.best_atom]
-                snippet = texts.get(r.best_atom, "")
-                meta = f"best match {r.best_atom}"
+                snippet = texts[r.best_atom]
+                covers = ""
             with st.container(key=f"card_{r.article_id}"):
-                st.markdown(
-                    f'<div class="crumb">{_crumb(pipe["taxonomy"].get(r.article_id, {}))}</div>'
-                    f'<span class="result-title">Artikel {_esc(r.article_id)} BW</span>'
-                    f'<span class="result-meta">match {score:.2f} · {_esc(meta)}</span>'
-                    f'<div class="snippet">{_esc(_short(snippet, 230))}</div>'
-                    f'<div class="scorebar"><div style="width:{100 * score / max_score:.0f}%"></div></div>',
-                    unsafe_allow_html=True,
+                st.html(
+                    f'<div class="crumb" lang="nl">{_crumb(pipe["taxonomy"].get(r.article_id, {}))}</div>'
+                    '<div class="result-head"><h3 class="result-title">'
+                    f'<a href="{_esc(official_url(r.article_id))}" target="_blank" rel="noopener">'
+                    f'<span lang="nl">Artikel {_esc(r.article_id)} BW</span> '
+                    '<span class="icon" aria-hidden="true">open_in_new</span>'
+                    '<span class="sr-only">(official text on wetten.overheid.nl, new tab)</span></a></h3>'
+                    f'<div class="score"><b>{score:.2f}</b> match'
+                    f'<span class="scorebar" aria-hidden="true"><span style="width:{100 * score:.0f}%">'
+                    "</span></span></div></div>"
+                    f'<div class="law"{_law_lang()}>{_esc(_short(snippet, 230))}</div>'
+                    f"<div>{covers}{_matched_labels(explained)}</div>"
                 )
-                best_atoms = r.best_atoms if multi_atom else {parts[0]["atom_id"]: r.best_atom}
-                with st.expander("Why this score?"):
-                    render_why(parts, best_atoms, pipe, alpha, multi_atom)
+                with st.expander("Why this score?", type="compact"):
+                    render_why(explained, texts, pipe, multi_atom)
     with right, st.container(key="card_scores"):
-        section("Score by article", "Top 10 articles with any match. The best match is highlighted.",
-                info=INFO["chart"])
-        render_score_chart(ranking[ranking[score_col] > 0].head(10), score_col, texts, multi_atom)
+        section("Score by article", info=INFO["chart"], small=True)
+        render_score_chart(found.head(10), score_col, texts, multi_atom)
 
 
 def render_score_chart(top: pd.DataFrame, score_col: str, texts: pd.Series,
                        multi_atom: bool) -> None:
     import plotly.graph_objects as go
 
-    if top.empty:
-        st.caption("No article matched the query.")
-        return
+    alt = "Match score of each article: " + ", ".join(
+        f"{a} {v:.2f}" for a, v in zip(top["article_id"], top[score_col]))
     top = top.iloc[::-1]  # plotly draws bottom-up; best match on top
     hover = []
     for r in top.itertuples(index=False):
         atom = (sorted(r.best_atoms.values())[0] if r.best_atoms else "") if multi_atom else r.best_atom
-        hover.append(_esc(texts.get(atom, ""))[:140])
+        hover.append(_hover_text(texts.get(atom, "")))
     colors = [THEME.neutral] * (len(top) - 1) + [THEME.mark]
 
     fig = go.Figure(go.Bar(
@@ -651,17 +754,22 @@ def render_score_chart(top: pd.DataFrame, score_col: str, texts: pd.Series,
     ))
     best = top.iloc[-1]
     fig.add_annotation(x=best[score_col], y=best["article_id"], text=f"{best[score_col]:.2f}",
-                       showarrow=False, xanchor="left", xshift=6)
+                       showarrow=False, xanchor="left", xshift=6, font=dict(color=THEME.ink))
     fig.update_layout(
-        height=380, bargap=0.45, margin=dict(l=0, r=30, t=0, b=0),
+        height=60 + 32 * len(top), bargap=0.45, margin=dict(l=0, r=30, t=0, b=0),
         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
         xaxis=dict(title=None, showgrid=True, gridcolor="rgba(128,128,128,0.15)",
                    zeroline=False, range=[0, max(1.0, float(top[score_col].max()) * 1.08)],
-                   tickvals=[0, 0.25, 0.5, 0.75, 1.0]),
-        yaxis=dict(title=None, showgrid=False),
+                   tickvals=[0, 0.25, 0.5, 0.75, 1.0], tickfont=dict(color=THEME.muted)),
+        yaxis=dict(title=None, showgrid=False, tickfont=dict(color=THEME.ink)),
         showlegend=False,
     )
-    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False}, alt=alt)
+
+
+def _hover_text(text: str) -> str:
+    """Plotly does not wrap hover text, so a long statement ran off the chart."""
+    return "<br>".join(textwrap.wrap(_esc(_short(text, 160)), 48))
 
 
 def _surfaced_links(result: dict, pipe: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -700,26 +808,63 @@ def _shared_only(pair: tuple[str, str], ref_pairs: dict) -> bool:
     return u != v and (u, v) not in ref_pairs and (v, u) not in ref_pairs
 
 
+def render_connections(result: dict, ranking: pd.DataFrame, score_col: str, pipe: dict) -> None:
+    """The graph in one of two layouts, and the same links as tables."""
+    layout = st.session_state.get("graph_layout", "Focused")
+    section("How the articles connect",
+            "Every article the search reached, and the links between them.",
+            info=INFO["graph_focused" if layout == "Focused" else "graph_network"])
+    if len(result["articles_touched"]) < 2:
+        st.info("Only one article was reached, so there is nothing to connect. Lower the minimum "
+                "shared-label strength under **Settings** to follow weaker links.",
+                icon=":material/hub:")
+        return
+    st.segmented_control("Graph layout", ["Focused", "Network"], default="Focused", required=True,
+                         key="graph_layout", label_visibility="collapsed")
+    with st.container(key="card_graph"):
+        if layout == "Focused":
+            render_graph(result, ranking, score_col, pipe)
+        else:
+            render_subgraph_plot(result, pipe)
+    render_link_tables(result, pipe)
+
+
+def _show_graph(fig, result: dict, pos: dict, sizes: dict[str, float], height: int) -> None:
+    """Add what both layouts share: names, legend, look, and words for screen readers."""
+    import plotly.graph_objects as go
+
+    for article, (x, y) in pos.items():  # on a background, so that no line runs through a name
+        fig.add_annotation(x=x, y=y, text=article, showarrow=False, bgcolor=THEME.panel, borderpad=1,
+                           yshift=-sizes[article] / 2 - 11, font=dict(size=13, color=THEME.ink))
+    for name, kw in [
+        ("Matched directly", dict(mode="markers", marker=dict(size=12, color=THEME.mark))),
+        ("Reached via the graph", dict(mode="markers", marker=dict(size=12, color=THEME.neutral))),
+        ("Explicit reference", dict(mode="lines", line=dict(color=THEME.second, width=2.5))),
+        ("Shared concepts", dict(mode="lines", line=dict(color=THEME.neutral, dash="dot"))),
+    ]:
+        fig.add_trace(go.Scatter(x=[None], y=[None], name=name, **kw))
+    fig.update_layout(
+        height=height, margin=dict(l=10, r=10, t=10, b=10), hovermode="closest",
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+        xaxis=dict(visible=False), yaxis=dict(visible=False),
+        legend=dict(orientation="h", y=-0.02, x=0.5, xanchor="center",
+                    font=dict(color=THEME.ink)),
+    )
+    anchors = sorted(set(result["primary_matches"]["article_id"]))
+    others = sorted(set(result["articles_touched"]) - set(anchors))
+    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False}, alt=(
+        f"Graph of linked articles. Matched directly: {', '.join(anchors)}. "
+        f"Reached via the graph: {', '.join(others) or 'none'}. The links are listed below it."))
+
+
 def render_graph(result: dict, ranking: pd.DataFrame, score_col: str, pipe: dict) -> None:
     import networkx as nx
     import plotly.graph_objects as go
 
-    section("How the articles connect",
-            "Two views of the articles the search reached and the links between them.",
-            info=INFO["graph"])
-    section("Focused view",
-            f"{MARK.capitalize()}: matched your question directly. Grey: reached by walking the graph. "
-            f"{SECOND.capitalize()} arrows: one article explicitly cites the other. Dotted: shared concepts.",
-            info=INFO["graph_focused"], level="subsection")
-
     articles = result["articles_touched"]
-    if len(articles) < 2:
-        st.caption("Only one article was reached, so there is no graph to draw.")
-        return
-
     anchors = set(result["primary_matches"]["article_id"])
     scores = dict(zip(ranking["article_id"], ranking[score_col]))
-    texts = pipe["df"].set_index("atom_id")["text"]
+    texts = _law_texts(pipe["df"])
     best_atom = {c["article_id"]: c["atom_id"] for c in reversed(result["chain"])}
 
     ref_pairs, tag_pairs = _article_links(result, pipe)
@@ -731,7 +876,9 @@ def render_graph(result: dict, ranking: pd.DataFrame, score_col: str, pipe: dict
 
     shells = [sorted(anchors & set(articles)), sorted(set(articles) - anchors)]
     shells = [s for s in shells if s]
-    pos = nx.shell_layout(G, shells) if len(shells) > 1 else nx.spring_layout(G, seed=7)
+    # Turned a quarter step: in line, an arrow would run through the article between two others
+    pos = (nx.shell_layout(G, shells, rotate=math.pi / (2 * len(shells[1]))) if len(shells) > 1
+           else nx.spring_layout(G, seed=7))
 
     traces = []
     # Shared-tag edges: dotted, width by strength, drawn first so they sit underneath
@@ -743,7 +890,7 @@ def render_graph(result: dict, ranking: pd.DataFrame, score_col: str, pipe: dict
             (x0, y0), (x1, y1) = pos[u], pos[v]
             traces.append(go.Scatter(
                 x=[x0, x1], y=[y0, y1], mode="lines", hoverinfo="skip", showlegend=False,
-                line=dict(color="rgba(128,128,128,0.45)", dash="dot",
+                line=dict(color=THEME.neutral, dash="dot",
                           width=1 + 2.5 * s / top_strength),
             ))
 
@@ -759,23 +906,13 @@ def render_graph(result: dict, ranking: pd.DataFrame, score_col: str, pipe: dict
         hovers.append(
             f"<b>Artikel {a}</b> · match {scores.get(a, 0.0):.2f}<br>"
             f"{_esc(tax.get('afdeling_name') or tax.get('titel_name') or '')}<br>"
-            f"{_esc(texts.get(best_atom.get(a, ''), ''))[:120]}"
+            f"{_hover_text(texts.get(best_atom.get(a, ''), ''))}"
         )
     traces.append(go.Scatter(
-        x=node_x, y=node_y, mode="markers+text", text=articles,
-        textposition="bottom center", textfont=dict(size=12),
+        x=node_x, y=node_y, mode="markers",
         marker=dict(size=sizes, color=colors, opacity=1, line=dict(color=THEME.page, width=2)),
         customdata=hovers, hovertemplate="%{customdata}<extra></extra>", showlegend=False,
     ))
-
-    # Legend entries (dummy traces) so identity is never colour alone
-    for name, kw in [
-        ("Matched directly", dict(mode="markers", marker=dict(size=12, color=THEME.mark))),
-        ("Reached via the graph", dict(mode="markers", marker=dict(size=12, color=THEME.neutral))),
-        ("Explicit reference", dict(mode="lines", line=dict(color=THEME.second, width=2.5))),
-        ("Shared concepts", dict(mode="lines", line=dict(color="rgba(128,128,128,0.6)", dash="dot"))),
-    ]:
-        traces.append(go.Scatter(x=[None], y=[None], name=name, **kw))
 
     fig = go.Figure(traces)
     # Reference edges as arrows (citing article -> cited article)
@@ -789,13 +926,8 @@ def render_graph(result: dict, ranking: pd.DataFrame, score_col: str, pipe: dict
             arrowcolor=THEME.second, standoff=16, startstandoff=14,
             hovertext=f"{u} cites {v}: " + "; ".join(sorted(set(refs))), text="",
         )
-    fig.update_layout(
-        height=480, margin=dict(l=10, r=10, t=10, b=10), hovermode="closest",
-        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-        xaxis=dict(visible=False), yaxis=dict(visible=False, scaleanchor="x"),
-        legend=dict(orientation="h", y=-0.02, x=0.5, xanchor="center"),
-    )
-    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+    fig.update_yaxes(scaleanchor="x")
+    _show_graph(fig, result, pos, dict(zip(articles, sizes)), height=480)
 
 
 def render_subgraph_plot(result: dict, pipe: dict) -> None:
@@ -803,10 +935,6 @@ def render_subgraph_plot(result: dict, pipe: dict) -> None:
     import networkx as nx
 
     articles = result["articles_touched"]
-    if len(articles) < 2:
-        st.caption("Need at least two surfaced articles to draw a graph.")
-        return
-
     anchor_articles = set(result["primary_matches"]["article_id"].tolist())
 
     # Build article-level graph
@@ -825,7 +953,7 @@ def render_subgraph_plot(result: dict, pipe: dict) -> None:
             G.add_edge(u, v, kind="shared")
 
     if G.number_of_edges() == 0:
-        st.caption("No edges among surfaced articles at the current thresholds.")
+        st.caption("No links between these articles at the current settings.")
         return
 
     pos = nx.spring_layout(G, seed=42, k=1.4 / max(1, len(articles) ** 0.5))
@@ -846,12 +974,12 @@ def render_subgraph_plot(result: dict, pipe: dict) -> None:
     ref_trace = go.Scatter(
         x=ref_x, y=ref_y, mode="lines",
         line=dict(color=THEME.second, width=2.5),
-        hoverinfo="skip", name="reference",
+        hoverinfo="skip", showlegend=False,
     )
     shared_trace = go.Scatter(
         x=shared_x, y=shared_y, mode="lines",
         line=dict(color=THEME.neutral, width=1.5, dash="dot"),
-        hoverinfo="skip", name="shared tags",
+        hoverinfo="skip", showlegend=False,
     )
 
     node_x, node_y, node_text, node_color, node_size = [], [], [], [], []
@@ -865,99 +993,104 @@ def render_subgraph_plot(result: dict, pipe: dict) -> None:
         node_size.append(38 if is_anchor else 28)
 
     node_trace = go.Scatter(
-        x=node_x, y=node_y, mode="markers+text",
-        text=node_text, textposition="middle center",
-        textfont=dict(color="white", size=11),
+        x=node_x, y=node_y, mode="markers", text=node_text,
         marker=dict(
             color=node_color,
             size=node_size,
             opacity=1,
             line=dict(color=THEME.page, width=1.5),
         ),
-        hoverinfo="text",
-        name="articles",
+        hoverinfo="text", showlegend=False,
     )
 
-    fig = go.Figure(
-        data=[shared_trace, ref_trace, node_trace],
-        layout=go.Layout(
-            showlegend=True,
-            hovermode="closest",
-            margin=dict(l=0, r=0, t=10, b=0),
-            xaxis=dict(showgrid=False, zeroline=False, showticklabels=False),
-            yaxis=dict(showgrid=False, zeroline=False, showticklabels=False),
-            height=420,
-            legend=dict(orientation="h", y=-0.05),
-        ),
-    )
-    st.plotly_chart(fig, width="stretch")
+    _show_graph(go.Figure([shared_trace, ref_trace, node_trace]), result, pos,
+                dict(zip(G.nodes(), node_size)), height=440)
 
 
-def render_chain(result: dict) -> None:
+def render_chain(result: dict, texts: pd.Series) -> None:
     section("Reasoning trail",
-            "Where the walk through the graph started, and which link brought in each atom.",
+            "Where the walk through the graph started, and which link brought in each statement.",
             info=INFO["trail"])
     chain = result["chain"]
     if not chain:
         st.caption("No trail produced.")
         return
+
     def step_html(c: dict) -> str:
         kind = ("anchor" if c["edge_kind"] == "classifier"
                 else "reference" if c["edge_kind"].startswith("reference") else "")
         score = f" · {c['score']:.2f}" if c.get("score") is not None else ""
-        return (f'<div class="step {kind}">'
-                f'<div class="step-head"><b>{_esc(c["atom_id"])}</b>{score}</div>'
-                f'<div class="snippet">{_esc(_short(c["text"], 170))}</div>'
-                f'<div class="step-via">{_esc(c["via"])}</div></div>')
+        # The walk writes its reasons as "classifier rank 1" and "shares ['damage'] with ..."
+        via = re.sub(r"[\[\]']", "", c["via"].replace("classifier rank", "match number"))
+        return (f'<div class="step {kind}"><h4>{_esc(c["atom_id"])}{score}</h4>'
+                f'<div class="law"{_law_lang()}>{_esc(_short(texts[c["atom_id"]], 170))}</div>'
+                f'<div class="note">{_esc(via)}</div></div>')
 
     max_hop = max(c["hop"] for c in chain)
     cols = st.columns(max_hop + 1, gap="large")
     for hop, col in enumerate(cols):
         with col:
-            st.markdown("**Starting points**" if hop == 0 else f"**Step {hop}: linked atoms**")
+            st.subheader("Starting points" if hop == 0 else f"Step {hop}: linked statements",
+                         anchor=False)
             steps = [c for c in chain if c["hop"] == hop]
-            for c in steps[:6]:
-                st.markdown(step_html(c), unsafe_allow_html=True)
+            st.html("".join(step_html(c) for c in steps[:6]))
             if len(steps) > 6:
-                with st.expander(f"Show {len(steps) - 6} more"):
-                    for c in steps[6:]:
-                        st.markdown(step_html(c), unsafe_allow_html=True)
+                with st.expander(f"Show {len(steps) - 6} more", type="compact"):
+                    st.html("".join(step_html(c) for c in steps[6:]))
 
 
-def render_tables(result: dict, pipe: dict) -> None:
+def render_link_tables(result: dict, pipe: dict) -> None:
     ref, tags = _surfaced_links(result, pipe)
-    with st.expander("Raw evidence tables"):
-        tab_ref, tab_tag = st.tabs(["Reference edges", "Shared-tag edges"])
-        with tab_ref:
-            if len(ref):
-                st.dataframe(ref[["source", "target", "ref_text"]], width="stretch", hide_index=True)
-            else:
-                st.caption("No explicit references among the surfaced atoms.")
-        with tab_tag:
-            if len(tags):
-                st.dataframe(
-                    tags[["atom_a", "atom_b", "field", "shared", "weighted_strength"]]
-                    .sort_values("weighted_strength", ascending=False),
-                    width="stretch", hide_index=True,
-                )
-            else:
-                st.caption("No shared-tag edges among the surfaced atoms.")
+    with st.expander("The same links as a list", icon=":material/table_rows:"):
+        st.subheader("Explicit references", anchor=False)
+        if len(ref):
+            st.dataframe(ref[["source", "target", "ref_text"]], width="stretch", hide_index=True,
+                         column_config={"source": "Statement", "target": "Refers to article",
+                                        "ref_text": "In these words"})
+        else:
+            st.caption("None of these statements refers to another article shown here.")
+        st.subheader("Shared concepts", anchor=False)
+        if len(tags):
+            st.dataframe(
+                tags[["atom_a", "atom_b", "field", "shared", "weighted_strength"]]
+                .assign(field=tags["field"].map(FIELD_NAMES))
+                .sort_values("weighted_strength", ascending=False),
+                width="stretch", hide_index=True,
+                column_config={"atom_a": "Statement", "atom_b": "And statement",
+                               "field": "Kind of label", "shared": "Shared labels",
+                               "weighted_strength": st.column_config.NumberColumn(
+                                   "Strength", format="%.1f")},
+            )
+        else:
+            st.caption("No shared concepts among these statements.")
 
 
 def main() -> None:
     if not _check_password():
         return
+    submitted = st.session_state.get("submitted")
+    render_top_bar()
+    if submitted:
+        # An example is often clicked halfway down the page: start the results at the top.
+        # The number makes it run once per search, not on every rerun.
+        with st.container(key="to_top"):
+            st.html("<script>document.querySelector('[data-testid=stMain]').scrollTo(0, 0);"
+                    f"// {st.session_state['n_searches']}</script>", unsafe_allow_javascript=True)
+            if submitted["kind"] == "question":  # shown in the box, so only announced here
+                st.html('<h1 class="sr-only">Search results</h1>')
+        options = render_search_box()
+    else:
+        options = render_start_page()
+    render_history()
+    # After the page itself, so that is there while the model still loads
     pipe = load_pipeline()
     df = pipe["df"]
-    params = render_sidebar(pipe["tags_by_field"])
-    submitted = st.session_state.get("submitted")
-    render_hero(compact=bool(submitted))
+    with options:
+        params = render_search_options(pipe["tags_by_field"])
     if not submitted:
-        st.markdown(
-            f'<div class="try-label" style="margin-top:3rem">Searching {df["article_id"].nunique()} '
-            f"articles · {len(df)} annotated atoms · settings and the tag builder in the sidebar</div>",
-            unsafe_allow_html=True,
-        )
+        st.html(f'<p class="note" style="text-align:center">Searches {df["article_id"].nunique()} articles '
+                f"of Books 6 and 7 of the Civil Code, split into {len(df)} statements. The statements were "
+                "drafted by an AI model and still need a check by hand.</p>")
         return
 
     query_atoms: list[dict] | None = None
@@ -968,20 +1101,23 @@ def main() -> None:
                 "No Anthropic API key found. Put it in `.streamlit/secrets.toml` as "
                 '`ANTHROPIC_API_KEY = "sk-ant-..."` and restart the app, or set the '
                 "ANTHROPIC_API_KEY environment variable in the terminal that runs "
-                "Streamlit. Tag queries in the sidebar work without a key."
+                "Streamlit. **Search by label**, under the search box, works without a key."
             )
             return
         try:
-            with st.spinner("Reading your question…"):
-                query_atoms = decompose_question(submitted["text"], pipe["tags_by_field"])
+            with st.spinner("Splitting your question into parts…", show_time=True):
+                query_atoms = decompose_question(submitted["title"], pipe["tags_by_field"])
         except Exception as e:  # missing key, network, refusal: show, don't crash
             st.error(
-                f"Could not read the question ({type(e).__name__}: {e}). Check that "
-                "ANTHROPIC_API_KEY is set, or use a tag query from the sidebar."
+                "The AI model could not read your question. Press Enter in the box to try again, "
+                "or use **Search by label** under it, which works without the model."
             )
+            with st.expander("Technical details", type="compact"):
+                st.code(f"{type(e).__name__}: {e}", language=None, wrap_lines=True)
             return
         if not query_atoms:
-            st.warning("The question produced no atoms. Try rephrasing it.")
+            st.warning("No legal statement was found in your question. Describe who did what, and "
+                       "what you want to happen.")
             return
         query = _merge_query_atoms(query_atoms)
         # Let tags the corpus has never seen (e.g. "doctor") match similar
@@ -1002,19 +1138,17 @@ def main() -> None:
         )["article_ranking"]
         score_col = "article_score"
 
-    st.divider()
     if query_atoms is not None:
-        st.markdown(f'<div class="query-echo">Results for “{_esc(submitted["text"])}”</div>',
-                    unsafe_allow_html=True)
         render_decomposition(query_atoms)
     else:
-        section(f"Tag query: {submitted['label']}")
-        st.markdown(_chips(query), unsafe_allow_html=True)
+        st.html(f'<h1 class="query-title">{_esc(submitted["title"])}</h1><div>{_chips(query)}</div>')
+    if not (ranking[score_col] > 0).any():
+        st.info("No article shares a label with your search. Describe who did what and what went "
+                "wrong, or pick labels yourself with **Search by label**.",
+                icon=":material/search_off:")
+        return
 
-    render_results(ranking, pipe, multi_atom=query_atoms is not None, n=params["n_results"],
-                   parts=query_atoms if query_atoms else [query], alpha=params["alpha"])
-
-    with st.spinner("Walking the graph…"):
+    with st.spinner("Following the links between articles…"):
         result = chained_reasoning(
             query, df, pipe["ref_edges"], pipe["edges_weighted"],
             weights=pipe["weights_idf"],
@@ -1022,14 +1156,15 @@ def main() -> None:
             min_edge_strength=params["min_edge_strength"], max_expansions_per_atom=4,
             sem_lookup=pipe["sem_lookup"],
         )
-    render_graph(result, ranking, score_col, pipe)
-    section("Network view",
-            f"The original layout. {MARK.capitalize()}: starting articles. Grey: reached via the graph. "
-            f"{SECOND.capitalize()} lines: explicit references. Dotted: shared concepts.",
-            info=INFO["graph_network"], level="subsection")
-    render_subgraph_plot(result, pipe)
-    render_chain(result)
-    render_tables(result, pipe)
+    articles, connections, trail = st.tabs([
+        ":material/article: Articles", ":material/hub: Connections", ":material/route: Reasoning trail"])
+    with articles:
+        render_results(ranking, pipe, multi_atom=query_atoms is not None, n=params["n_results"],
+                       parts=query_atoms if query_atoms else [query], alpha=params["alpha"])
+    with connections:
+        render_connections(result, ranking, score_col, pipe)
+    with trail:
+        render_chain(result, _law_texts(df))
 
 
 if __name__ == "__main__":

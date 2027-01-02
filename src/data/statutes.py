@@ -23,6 +23,9 @@ from pathlib import Path
 
 from src.paths import STATUTES
 
+# The Burgerlijk Wetboek is published as one statute per book
+BWB_IDS = {6: "BWBR0005289", 7: "BWBR0005290"}
+
 # Structural levels above an article, outermost first
 LEVELS = ["boek", "titeldeel", "afdeling", "paragraaf", "sub-paragraaf"]
 
@@ -172,6 +175,12 @@ def load_statutes(path: str | Path = STATUTES) -> list[dict]:
     """Load the processed statute records (one dict per article), in corpus order."""
     with Path(path).open(encoding="utf-8") as f:
         return [json.loads(line) for line in f if line.strip()]
+
+
+def official_url(article_id: str) -> str:
+    """Where wetten.overheid.nl shows the version in force of e.g. "7:448"."""
+    book, number = article_id.split(":")
+    return f"https://wetten.overheid.nl/jci1.3:c:{BWB_IDS[int(book)]}&artikel={number}"
 
 
 def article_section(article: dict) -> str:
